@@ -44,6 +44,10 @@ M15・M16 は Markdown の後の MathJax の段で起きる。例の表で api_b
       U+0007・U+0008・U+000B・U+000C は raw でない文字列に書いた `\\a` `\\b` `\\v` `\\f` の跡のことが多い。
       TAB・CR は、マクロの残り（`anh` `heta` `hinspace` `ext…` など、`ho` `ight` `vert` など）が続くとき
       （`\\t` `\\r` の跡）と、行末でない CR（CRLF の一部でない）だけ報告する
+  M19 1 ファイルの数式が上限（既定 900 個）を超える。
+      GitHub のブラウザー描画では数式が多すぎると途中から先がすべて
+      `Unable to render expression.` になることがある（API の出力は正常）。
+      → 単独の数値や単純な変数の `$…$` を外すか文書を分ける
 """
 import html
 import json
@@ -84,6 +88,7 @@ CTRL_ESC = {"\a": "a", "\b": "b", "\v": "v", "\f": "f"}
 RE_TAB_MACRO = re.compile(r"\t(?=(?:ext(?:bf|rm|it|sf|tt|style|normal|up)?|frac|binom|anh?|au|heta|hinspace|hickspace|imes|ilde|o|op|riangle[a-z]*)(?![A-Za-z]))")
 RE_CR_MACRO = re.compile(r"\r(?=(?:ho|ight[a-z]*|vert|Vert|angle|brace|brack|ceil|floor|m|aisebox)(?![A-Za-z]))")
 RE_LONE_CR = re.compile(r"\r(?!$)")   # 行末（CRLF の CR）でない CR
+DEFAULT_MAX_MATH_SPANS = 900   # M19: 1 ファイルの数式の既定上限（0 で無効）
 
 
 @dataclass
@@ -474,7 +479,9 @@ def column_of(text, pos):
     return count - 1 if text.lstrip().startswith("|") else count
 
 
-def lint_text(src):
+def lint_text(src, *, max_spans=DEFAULT_MAX_MATH_SPANS):
+    if isinstance(max_spans, bool) or not isinstance(max_spans, int) or max_spans < 0:
+        raise ValueError("max_spans は 0 以上の整数で指定する")
     lines = src.split("\n")
     math_fences = []
     info = split_lines(lines, math_fences)
@@ -559,7 +566,7 @@ def lint_text(src):
             flush()
         cur.append((i, c0, content))
     flush()
-    spans = [((k + 1, 0), Span("fence", 0, 0, "")) for k in math_fences]
+    spans = [((k + 1, 1), Span("fence", 0, 0, "", pos=(k + 1, 1))) for k in math_fences]
     for kind, p in paras:
         found = []
         if kind == "display":
@@ -578,9 +585,17 @@ def lint_text(src):
             s.pos, s.endpos = p.where(s.start), p.where(s.end)
             spans.append((s.pos, s))
         out += found
-    out.sort(key=lambda f: (f.line, f.col, f.rule))
     spans.sort(key=lambda x: x[0])
-    return out, [s for _, s in spans]
+    ordered = [s for _, s in spans]
+    if max_spans and len(ordered) > max_spans:
+        ln, col = ordered[max_spans].pos
+        out.append(Finding(
+            ln, col, "M19",
+            f"1 ファイルの数式が {len(ordered)} 個で上限 {max_spans} を超える"
+            "（GitHub で後半の数式が描画されないことがある。→ 単独の数値や単純な変数の `$…$` を外すか文書を分ける）",
+        ))
+    out.sort(key=lambda f: (f.line, f.col, f.rule))
+    return out, ordered
 
 
 # ---- GitHub との突き合わせ --------------------------------------------------
@@ -647,7 +662,7 @@ def run_cases(live):
     return 1 if bad else 0
 
 
-def check(inputs, *, ignore='', select='', summary=False):
+def check(inputs, *, ignore='', select='', summary=False, max_spans=DEFAULT_MAX_MATH_SPANS):
     ign = set(filter(None, ignore.split(",")))
     sel = set(filter(None, select.split(",")))
     total = {}
@@ -662,7 +677,7 @@ def check(inputs, *, ignore='', select='', summary=False):
             print(f"{name}: 読めない（{e}）", file=sys.stderr)
             unread += 1  # ★ 読めないファイルも不合格（黙って飛ばすと検査が消える）
             continue
-        found, _ = lint_text(src)
+        found, _ = lint_text(src, max_spans=max_spans)
         for x in found:
             if x.rule in ign or (sel and x.rule not in sel):
                 continue

@@ -121,6 +121,12 @@ class Config:
         value = self.get("run", key, str)
         return self.path.parent / value if value is not None else None
 
+    def math_max_spans(self):
+        value = self.table(self.data, "math").get("max_spans")
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+            raise ValueError(f"{self.path}: math.max_spans は 0 以上の整数で指定する")
+        return value
+
 
 def load_config(start, top, explicit=None):
     if explicit is not None:
