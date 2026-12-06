@@ -27,6 +27,8 @@ def parser():
     ap.add_argument("paths", nargs="*", metavar="FILES")
     ap.add_argument("--ignore", default="", help="外す規則（カンマ区切り、例: M13,M5）")
     ap.add_argument("--select", default="", help="この規則だけ見る")
+    ap.add_argument("--max-spans", type=int, default=None, metavar="N",
+                    help=f"1 ファイルの数式の上限（M19、既定 {math.DEFAULT_MAX_MATH_SPANS}、0 で無効）")
     ap.add_argument("--selftest", action="store_true", help="記録した GitHub の結果と突き合わせる")
     ap.add_argument("--verify-github", action="store_true", help="GitHub の API に投げ直して突き合わせる")
     ap.add_argument("--summary", action="store_true", help="規則ごとの件数だけ出す")
@@ -67,13 +69,21 @@ def math_command(args, cwd):
         raise ValueError("--repo とファイルは一緒に渡さない")
     if not args.repo and not args.paths:
         raise ValueError("検査するファイルかディレクトリを渡す")
+    if args.max_spans is not None and args.max_spans < 0:
+        raise ValueError("--max-spans は 0 以上の整数で指定する")
+    max_spans = args.max_spans
     if args.repo:
         top = git_root(cwd)
         config = load_config(cwd, top, args.config)
+        root_config = load_config(top, top) if top is not None and args.config is None else None
+        if max_spans is None:
+            max_spans = config.math_max_spans()
+            if max_spans is None and root_config is not None:
+                max_spans = root_config.math_max_spans()
         try:
             patterns = config.get("math", "paths", list)
-            if patterns is None and top is not None and args.config is None:
-                patterns = load_config(top, top).get("math", "paths", list)
+            if patterns is None and root_config is not None:
+                patterns = root_config.get("math", "paths", list)
             names = repo_files(top, patterns, args.under)
         except ValueError as exc:
             print(exc, file=sys.stderr)
@@ -83,11 +93,16 @@ def math_command(args, cwd):
             return 0
         inputs = ((os.path.relpath(top / name, cwd), top / name) for name in names)
     else:
+        if max_spans is None and args.config is not None:
+            max_spans = load_config(cwd, None, args.config).math_max_spans()
         inputs = named_files(args.paths, cwd)
         if args.list:
             print_lines(name for name, _ in inputs)
             return 0
-    return math.check(inputs, ignore=args.ignore, select=args.select, summary=args.summary)
+    return math.check(
+        inputs, ignore=args.ignore, select=args.select, summary=args.summary,
+        max_spans=math.DEFAULT_MAX_MATH_SPANS if max_spans is None else max_spans,
+    )
 
 
 def selected_path(arg, config, key):
@@ -154,12 +169,19 @@ def run(root, name, exempt, limits, under, config, top, explicit_config):
         stdout, stderr = io.StringIO(), io.StringIO()
         try:
             patterns = config.get("run", "math_paths", list) or config.get("math", "paths", list)
-            if patterns is None and top is not None and explicit_config is None:
-                patterns = load_config(top, top).get("math", "paths", list)
+            root_config = load_config(top, top) if top is not None and explicit_config is None else None
+            if patterns is None and root_config is not None:
+                patterns = root_config.get("math", "paths", list)
+            max_spans = config.math_max_spans()
+            if max_spans is None and root_config is not None:
+                max_spans = root_config.math_max_spans()
             names = repo_files(top, patterns, under)
             inputs = ((os.path.relpath(top / name, root), top / name) for name in names)
             with redirect_stdout(stdout), redirect_stderr(stderr):
-                failed = math.check(inputs)
+                failed = math.check(
+                    inputs,
+                    max_spans=math.DEFAULT_MAX_MATH_SPANS if max_spans is None else max_spans,
+                )
         except (OSError, ValueError) as exc:
             print(exc, file=stderr)
             failed = 1

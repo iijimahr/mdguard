@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from mdguard.math import lint_text, render_github, run_cases
+from mdguard.math import DEFAULT_MAX_MATH_SPANS, lint_text, render_github, run_cases
 from mdguard.selftest import seed_checks
 
 
@@ -63,6 +63,28 @@ class MathTests(unittest.TestCase):
         self.assertIn("`\\r`", cr[0][3])
         self.assertEqual([x[:3] for x in found("a\rb\n")], [(1, 2, "M17")])   # 行末でない CR
         self.assertEqual(found("\ttext を字下げ\n|\ta\t|\n"), [])   # 字下げ・区切りの TAB で、マクロの残りが続かないもの
+
+    def test_math_span_limit(self):
+        exact = "\n".join("$x$" for _ in range(DEFAULT_MAX_MATH_SPANS)) + "\n"
+        self.assertEqual(lint_text(exact)[0], [])
+
+        over = exact + "文末 $y$\n"
+        found, spans = lint_text(over)
+        self.assertEqual(len(spans), DEFAULT_MAX_MATH_SPANS + 1)
+        self.assertEqual([(f.line, f.col, f.rule) for f in found], [(DEFAULT_MAX_MATH_SPANS + 1, 4, "M19")])
+        self.assertIn(str(DEFAULT_MAX_MATH_SPANS + 1), found[0].msg)
+        self.assertIn(str(DEFAULT_MAX_MATH_SPANS), found[0].msg)
+        self.assertEqual(lint_text(over, max_spans=0)[0], [])
+
+        mixed = "inline $a$ と $`b`$\n\n$$\nc\n$$\n\n```math\nd\n```\n"
+        self.assertEqual(lint_text(mixed, max_spans=4)[0], [])
+        fence_over = lint_text(mixed, max_spans=3)[0]
+        self.assertEqual([(f.line, f.col, f.rule) for f in fence_over], [(7, 1, "M19")])
+
+        with self.assertRaises(ValueError):
+            lint_text("$x$\n", max_spans=-1)
+        with self.assertRaises(ValueError):
+            lint_text("$x$\n", max_spans=True)
 
     def test_github_requires_opt_in(self):
         with patch("mdguard.math.render_github") as render, patch("sys.stdout"):
@@ -255,3 +277,35 @@ count = "matches"
         self.assertEqual(len(checked.stdout.splitlines()), 3)
         listing = self.cmd("math", "--repo", "--list", cwd=self.root / "project")
         self.assertEqual(listing.stdout, "docs/README.md\nproject/README.md\n")
+
+    def test_math_max_spans_cli_and_config(self):
+        doc = "$a$ $b$\n行2 $c$\n"
+        over = self.cmd("math", "--max-spans", "2", "-", input=doc)
+        self.assertEqual(over.returncode, 1)
+        self.assertTrue(over.stdout.startswith("-:2:4: M19 "))
+        self.assertEqual(over.stderr, "計 M19 1\n")
+        self.assertEqual(self.cmd("math", "--max-spans", "0", "-", input=doc).returncode, 0)
+        self.assertEqual(self.cmd("math", "--max-spans", "2", "--ignore", "M19", "-", input=doc).returncode, 0)
+        self.assertEqual(self.cmd("math", "--max-spans", "-1", "-", input=doc).returncode, 2)
+
+        self.git("init", "-q")
+        self.write(".mdguard.toml", '[math]\npaths = ["project/*.md"]\nmax_spans = 2\n')
+        self.write("project/.mdguard.toml", '[run]\nname = "Project"\nmath_under = "project"\n')
+        self.write("project/doc.md", doc)
+        repo_ng = self.cmd("math", "--repo", cwd=self.root / "project")
+        self.assertEqual(repo_ng.returncode, 1)
+        self.assertIn("doc.md:2:4: M19 ", repo_ng.stdout)
+        # CLI の --max-spans は設定を上書きする
+        self.assertEqual(self.cmd("math", "--repo", "--max-spans", "3", cwd=self.root / "project").returncode, 0)
+        # run もルート設定の math.max_spans を引き継ぐ
+        run_ng = self.cmd("run", "project")
+        self.assertEqual(run_ng.returncode, 1)
+        self.assertIn("doc.md:2:4: M19 ", run_ng.stdout)
+        # 子の max_spans = 0 で親の上限を無効にできる
+        self.write("project/.mdguard.toml", '[math]\nmax_spans = 0\n[run]\nname = "Project"\nmath_under = "project"\n')
+        self.assertEqual(self.cmd("run", "project").returncode, 0)
+        # 不正な math.max_spans は終了コード 2
+        self.write(".mdguard.toml", '[math]\npaths = ["project/*.md"]\nmax_spans = true\n')
+        bad = self.cmd("math", "--repo")
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("math.max_spans", bad.stderr)
