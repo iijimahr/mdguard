@@ -178,6 +178,44 @@ class CliTests(unittest.TestCase):
         result = self.cmd("links", ".")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "records/current.md: gone.md\nuntracked.md: gone.md\n", ""))
 
+    def test_index_skips_git_ignored_but_keeps_tracked(self):
+        self.git("init", "-q")
+        self.write(".mdguard.toml", '[index]\nrules = [{base="guides", glob="**/*.md", index="nearest-readme"}]\n')
+        self.write("guides/README.md", "listed.md\n")
+        self.write("guides/listed.md")
+        self.write("guides/forced.md")
+        self.git("add", ".")
+        self.write(".gitignore", "guides/clones/\nguides/forced.md\nguides/untracked.md\n")
+        self.write("guides/clones/copy.md")
+        self.write("guides/untracked.md")
+        result = self.cmd("index", ".")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "guides/forced.md: guides/README.md に載っていない\n", ""))
+        checked = self.cmd("run", ".", "--name", "文書")
+        self.assertIn("NG  文書の索引の点呼（文書）が合わない（1 件）", checked.stdout)
+
+    def test_links_skip_ignored_symlink_to_outside(self):
+        repo, store = self.root / "repo", self.root / "store"
+        self.write("store/item.md")
+        self.write("repo/doc.md", "[ignored](results/item.md) [shared](shared/item.md)\n")
+        self.write("repo/.gitignore", "/results\n")
+        (repo / "results").symlink_to("../store")
+        (repo / "shared").symlink_to("../store")
+        for args in (("init", "-q"), ("add", "doc.md", ".gitignore")):
+            subprocess.run(["git", *args], cwd=repo, capture_output=True, check=True)
+        result = self.cmd("links", ".", cwd=repo)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout,
+                         f"doc.md: shared/item.md: リポジトリ外への相対リンク（未許可: {store}/item.md）\n")
+        self.write("repo/.mdguard.toml", '[links]\nexternal_allow = "allow.txt"\n')
+        self.write("repo/allow.txt", f"{store}/ ### 1 ### Fixture\n")
+        allowed = self.cmd("links", ".", cwd=repo)
+        self.assertEqual((allowed.returncode, allowed.stdout, allowed.stderr), (0, "", ""))
+        self.write("repo/allow.txt", f"{store}/ ### 0 ### Fixture\n")
+        capped = self.cmd("links", ".", cwd=repo)
+        self.assertEqual(capped.stdout,
+                         f"doc.md: shared/item.md: リポジトリ外への相対リンク（{store}/ の上限 0 を越えた）\n")
+
     def test_doc_sources_sort_by_full_path(self):
         self.write("guides/a/item.md", "[missing](gone.md)\n")
         self.write("guides/a-.md", "[missing](gone.md)\n")

@@ -133,7 +133,7 @@ def run(root, name, exempt, limits, under, config, top, explicit_config):
             return [f"mdguard が落ちた: {exc}"]
 
     try:
-        findings, sizes = docs.index(root, config.index_rules(), exempt)
+        findings, sizes = docs.index(root, config.index_rules(), exempt, top)
     except (OSError, ValueError) as exc:
         findings = [f"mdguard が落ちた: {exc}"]
     if findings:
@@ -213,7 +213,7 @@ def main(argv=None):
         if args.command == "links":
             print_lines(docs.links(root, config, top))
         elif args.command == "index":
-            findings, _ = docs.index(root, config.index_rules(), selected_path(args.exempt, config, "exempt"))
+            findings, _ = docs.index(root, config.index_rules(), selected_path(args.exempt, config, "exempt"), top)
             print_lines(findings)
         elif args.command == "ratchet":
             limits = selected_path(args.limits, config, "ratchet")

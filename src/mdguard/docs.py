@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 
-from .repository import git, git_names
+from .repository import git, git_names, ignored
 
 
 # Match the UTF-8 POSIX space class used by the checks, including ideographic space.
@@ -31,7 +31,7 @@ def table_rows(path):
             yield line
 
 
-def index(root, rules, exempt=None):
+def index(root, rules, exempt=None, top=None):
     if exempt is not None and not (exempt.is_file() or exempt == Path("/dev/null")):
         raise ValueError(f"除外リスト '{exempt}' が無い")
     exclusions = [re.split(r"[ \t]+", line.lstrip(" \t"), maxsplit=1)[0]
@@ -48,6 +48,9 @@ def index(root, rules, exempt=None):
         paths = [path for path in paths if path != base and path != fixed
                  and not (nearest and path.name == "README.md")
                  and (rule.hidden or not any(part.startswith(".") for part in path.relative_to(base).parts))]
+        if top is not None:
+            skipped = ignored(top, paths)
+            paths = [path for path in paths if path not in skipped]
         sizes.append((rule.label, len(paths)))
         for path in paths:
             rel = path.relative_to(root).as_posix()
@@ -119,8 +122,12 @@ def links(root, config, top):
                 target = match[1].split("#", 1)[0]
                 if not target or target.startswith(("http:", "https:", "mailto:", "/")):
                     continue
-                resolved = Path(os.path.realpath(path.parent / target))
+                lexical = Path(os.path.normpath(path.parent / target))
+                resolved = Path(os.path.realpath(lexical))
                 if not resolved.is_relative_to(boundary):
+                    # An ignored symlink in the tree may point at a store outside it.
+                    if top is not None and lexical.is_relative_to(top) and ignored(top, [lexical]):
+                        continue
                     for prefix, cap in allowances:
                         if str(resolved).startswith(prefix):
                             used[prefix] += 1
