@@ -5,10 +5,10 @@ from pathlib import Path
 import subprocess
 
 
-def git(root, *args):
+def git(root, *args, input=None):
     command = ["git", "-C", root, *args]
     try:
-        return subprocess.run(command, capture_output=True, check=False)
+        return subprocess.run(command, input=input, capture_output=True, check=False)
     except FileNotFoundError as exc:
         return subprocess.CompletedProcess(command, 127, b"", os.fsencode(str(exc)))
 
@@ -22,6 +22,27 @@ def git_root(start):
 
 def git_names(result):
     return [os.fsdecode(name) for name in result.stdout.split(b"\0") if name]
+
+
+def ignored(top, paths):
+    """paths のうち、Git が無視するものを返す。追跡済みのものは含めない。"""
+    queries = {}
+    for path in paths:
+        try:
+            parts = path.relative_to(top).parts
+        except ValueError:
+            continue
+        # check-ignore rejects paths beyond a symbolic link, so ask about the link itself.
+        name = next((Path(*parts[:i]) for i in range(1, len(parts))
+                     if (top / Path(*parts[:i])).is_symlink()), Path(*parts))
+        queries.setdefault(name.as_posix(), []).append(path)
+    if not queries:
+        return set()
+    result = git(top, "check-ignore", "-z", "--stdin",
+                 input=b"".join(os.fsencode(name) + b"\0" for name in queries))
+    if result.returncode not in (0, 1):
+        raise ValueError(f"git check-ignore: {os.fsdecode(result.stderr).strip()}")
+    return {path for name in git_names(result) for path in queries.get(name, ())}
 
 
 def repo_files(root, patterns, under=None):
