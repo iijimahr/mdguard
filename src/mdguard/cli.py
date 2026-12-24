@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from urllib.error import URLError
 
-from . import docs, math
+from . import docs, math, style
 from .config import load_config
 from .repository import git_root, named_files, repo_files
 
@@ -33,6 +33,25 @@ def parser():
     ap.add_argument("--verify-github", action="store_true", help="GitHub の API に投げ直して突き合わせる")
     ap.add_argument("--summary", action="store_true", help="規則ごとの件数だけ出す")
     ap.add_argument("--repo", action="store_true", help="設定の math.paths を検査する")
+    ap.add_argument("--under", metavar="DIR", help="--repo の対象をこのディレクトリの下に絞る")
+    ap.add_argument("--list", action="store_true", help="検査対象のパスを出す")
+
+    ap = command("style", "入れ子箇条書き・表示幅などの文章構造を検査する")
+    ap.add_argument("paths", nargs="*", metavar="FILES")
+    ap.add_argument("--ignore", default=None, help="外す規則（カンマ区切り、例: S3,S4）")
+    ap.add_argument("--select", default=None, help="この規則だけ見る（例: S1,S2,S3,S4,S5,S6）")
+    ap.add_argument("--all", dest="include_all", action="store_true", help="任意規則（S5・S6）を含め全規則を見る")
+    ap.add_argument("--max-width", type=int, default=None, metavar="N",
+                    help=f"1 行の概算表示幅の上限（S1、全角換算、既定 {style.DEFAULT_MAX_WIDTH}、0 で無効）")
+    ap.add_argument("--max-depth", type=int, default=None, metavar="N",
+                    help=f"箇条書きの入れ子深さの上限（S2、既定 {style.DEFAULT_MAX_DEPTH}、0 で無効）")
+    ap.add_argument("--prose-max-width", type=int, default=None, metavar="N",
+                    help=f"非箇条書き散文行の許容幅（S3、全角換算、既定 {style.DEFAULT_PROSE_MAX_WIDTH} で全散文行を検出）")
+    ap.add_argument("--indent-unit", type=int, default=None, metavar="N",
+                    help=f"箇条書き 1 段あたりのスペース数（S2・S4、既定 {style.DEFAULT_INDENT_UNIT}）")
+    ap.add_argument("--summary", action="store_true", help="規則ごとの件数だけ出す")
+    ap.add_argument("--stats", action="store_true", help="ファイルごとの幅・深さの統計を出す")
+    ap.add_argument("--repo", action="store_true", help="設定の style.paths を検査する")
     ap.add_argument("--under", metavar="DIR", help="--repo の対象をこのディレクトリの下に絞る")
     ap.add_argument("--list", action="store_true", help="検査対象のパスを出す")
 
@@ -102,6 +121,78 @@ def math_command(args, cwd):
     return math.check(
         inputs, ignore=args.ignore, select=args.select, summary=args.summary,
         max_spans=math.DEFAULT_MAX_MATH_SPANS if max_spans is None else max_spans,
+    )
+
+
+def style_command(args, cwd):
+    if args.under is not None and not args.repo:
+        raise ValueError("--under は --repo と一緒に")
+    if args.repo and args.paths:
+        raise ValueError("--repo とファイルは一緒に渡さない")
+    if not args.repo and not args.paths:
+        raise ValueError("検査するファイルかディレクトリを渡す")
+
+    top = git_root(cwd)
+    config = load_config(cwd, top, args.config) if (args.repo or args.config is not None) else load_config(cwd, top)
+    root_config = load_config(top, top) if top is not None and args.config is None else None
+
+    def pick_int(cli_val, key, default, minimum=0):
+        val = cli_val
+        if val is None:
+            val = config.style_int(key, minimum)
+            if val is None and root_config is not None:
+                val = root_config.style_int(key, minimum)
+        if val is None:
+            val = default
+        if val < minimum:
+            raise ValueError(f"--{key.replace('_', '-')} は {minimum} 以上の整数で指定する")
+        return val
+
+    def pick_rules(cli_val, key):
+        if cli_val is not None:
+            return cli_val
+        val = config.style_rules(key)
+        if val is None and root_config is not None:
+            val = root_config.style_rules(key)
+        return val or ""
+
+    max_width = pick_int(args.max_width, "max_width", style.DEFAULT_MAX_WIDTH, 0)
+    max_depth = pick_int(args.max_depth, "max_depth", style.DEFAULT_MAX_DEPTH, 0)
+    prose_max_width = pick_int(args.prose_max_width, "prose_max_width", style.DEFAULT_PROSE_MAX_WIDTH, 0)
+    indent_unit = pick_int(args.indent_unit, "indent_unit", style.DEFAULT_INDENT_UNIT, 1)
+    select = pick_rules(args.select, "select")
+    ignore = pick_rules(args.ignore, "ignore")
+
+    if args.repo:
+        try:
+            patterns = config.get("style", "paths", list)
+            if patterns is None and root_config is not None:
+                patterns = root_config.get("style", "paths", list)
+            names = repo_files(top, patterns, args.under)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        if args.list:
+            print(*names, sep="\n")
+            return 0
+        inputs = ((os.path.relpath(top / name, cwd), top / name) for name in names)
+    else:
+        inputs = named_files(args.paths, cwd)
+        if args.list:
+            print_lines(name for name, _ in inputs)
+            return 0
+
+    return style.check(
+        inputs,
+        ignore=ignore,
+        select=select,
+        include_all=args.include_all,
+        summary=args.summary,
+        show_stats=args.stats,
+        max_width=max_width,
+        max_depth=max_depth,
+        prose_max_width=prose_max_width,
+        indent_unit=indent_unit,
     )
 
 
@@ -201,6 +292,8 @@ def main(argv=None):
     try:
         if args.command == "math":
             return math_command(args, cwd)
+        if args.command == "style":
+            return style_command(args, cwd)
         if args.command == "selftest":
             from .selftest import run_selftest
             return run_selftest()
