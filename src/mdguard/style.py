@@ -183,15 +183,21 @@ def lint_text(
             in_fence = True
             fence_char = marker[0]
             fence_len = len(marker)
+            if not raw.startswith((" ", "\t")):
+                reset_list_context()
             continue
 
-        # 独立数式ブロック $$
+        # 独立数式ブロック $$（列 0 の独立ブロックは CommonMark で先行リストを終える）
         if st == "$$":
             in_math = not in_math
+            if in_math and not raw.startswith((" ", "\t")):
+                reset_list_context()
             continue
         if in_math:
             continue
         if st.startswith("$$") and st.endswith("$$") and len(st) >= 4:
+            if not raw.startswith((" ", "\t")):
+                reset_list_context()
             continue
 
         # 構造行（空行・区切り線・見出し・表・画像・引用・リンク定義）は対象外
@@ -202,7 +208,7 @@ def lint_text(
             or st.startswith(("|", "![", ">"))
             or RE_LINK_DEF.match(st)
         ):
-            if RE_HEADING.match(st) or RE_HR.match(st):
+            if RE_HEADING.match(st) or RE_HR.match(st) or (st.startswith("|") and not raw.startswith((" ", "\t"))):
                 reset_list_context()
             continue
 

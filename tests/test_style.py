@@ -104,9 +104,7 @@ class StyleLintTests(unittest.TestCase):
             "echo " + "a" * 120 + "\n"
             "```\n\n"
             "- **定義**\n\n"
-            "$$\n"
-            "x = " + "a + " * 40 + "b\n"
-            "$$\n\n"
+            "  $$x = a + b$$\n\n"
             "  - 式中の $x$ は状態量\n"
         )
         findings, stats = lint_text(src)
@@ -114,6 +112,9 @@ class StyleLintTests(unittest.TestCase):
         self.assertEqual(stats.text_lines, 2)
         self.assertEqual(stats.non_bullet_lines, 0)
         self.assertEqual(stats.max_depth, 2)
+        # 列 0 の独立数式ブロックは CommonMark でリストを終えるため、直後の 2 段目は S4 になる
+        broken_after_math = "- **定義**\n\n$$\nx = 1\n$$\n\n  - 孤立した 2 段目\n"
+        self.assertEqual(self.rules(broken_after_math), [(7, 3, "S4")])
 
     def test_invalid_parameters(self):
         for kwargs in (
