@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mdguard"
-version = "0.1.1"
-description = "Check Markdown math rendering, indexes, relative links, and documentation limits"
+version = "0.2.0"
+description = "Check Markdown math rendering, indexes, relative links, documentation limits, and nested-bullet style"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "BSD-3-Clause"

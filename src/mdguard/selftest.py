@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import docs, math
+from . import docs, math, style
 from .config import Config
 
 
@@ -135,5 +135,33 @@ def run_selftest():
             print(f"    {line}")
     else:
         print("OK  文書のラチェットが日付見出し 2 > 1・401 字の行 1 > 0・行番号の参照 1 > 0 で落ち（400 字の行は数えない = 字で数える）、上限ちょうどは通す")
+    style_errors = []
+    bad_style = (
+        "# 見出し\n\n"
+        "これは箇条書きの外に置かれた散文行である。\n"
+        "- **主張**: " + "あ" * 48 + "\n"
+        "      - 4 段目で段飛ばし\n"
+        "- 親だが太字ではない\n"
+        "  - 子要素があり、1 文目。2 文目もある。\n"
+    )
+    got_rules = sorted({f.rule for f in style.lint_text(bad_style)[0]})
+    if got_rules != ["S1", "S2", "S3", "S4", "S5", "S6"]:
+        style_errors.append(f"style 違反種: {got_rules!r}")
+    good_style = (
+        "# 見出し\n\n"
+        "- **主張は短く書く**\n"
+        "  - 根拠は 2 段目に置く\n"
+        "    - 補足は 3 段目まで\n\n"
+        "| 列 | 値 |\n|---|---|\n| 例 | 1 |\n"
+    )
+    got_clean = style.lint_text(good_style)[0]
+    if got_clean:
+        style_errors.append(f"style 正常例: {got_clean!r}")
+    if style_errors:
+        print("NG  文章構造の番人が種を拾い違えた")
+        for line in style_errors:
+            print(f"    {line}")
+    else:
+        print("OK  文章構造の番人が S1〜S6 の種 6 種を拾い、正常な入れ子箇条書きでは黙る")
     math_status = math.run_cases(live=False)
-    return int(bool(index_errors or ratchet_errors or math_status))
+    return int(bool(index_errors or ratchet_errors or style_errors or math_status))

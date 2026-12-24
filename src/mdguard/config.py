@@ -127,6 +127,20 @@ class Config:
             raise ValueError(f"{self.path}: math.max_spans は 0 以上の整数で指定する")
         return value
 
+    def style_int(self, key, minimum=0):
+        value = self.table(self.data, "style").get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < minimum):
+            raise ValueError(f"{self.path}: style.{key} は {minimum} 以上の整数で指定する")
+        return value
+
+    def style_rules(self, key):
+        value = self.table(self.data, "style").get(key)
+        if value is None:
+            return None
+        if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+            raise ValueError(f"{self.path}: style.{key} は規則名の配列で指定する")
+        return ",".join(value)
+
 
 def load_config(start, top, explicit=None):
     if explicit is not None:
