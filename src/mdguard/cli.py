@@ -23,12 +23,24 @@ def parser():
         ap.add_argument("--config", metavar="FILE", default=argparse.SUPPRESS)
         return ap
 
-    ap = command("math", "GitHub で壊れる数式を検査する")
+    ap = command("math", "GitHub・KaTeX・MathJax で壊れる数式を検査する")
     ap.add_argument("paths", nargs="*", metavar="FILES")
     ap.add_argument("--ignore", default="", help="外す規則（カンマ区切り、例: M13,M5）")
     ap.add_argument("--select", default="", help="この規則だけ見る")
     ap.add_argument("--max-spans", type=int, default=None, metavar="N",
                     help=f"1 ファイルの数式の上限（M19、既定 {math.DEFAULT_MAX_MATH_SPANS}、0 で無効）")
+    ap.add_argument("--mode", choices=math.VALID_MODES, default=None,
+                    help=f"検査モード（既定 {math.DEFAULT_MODE}: 軽量互換 / full: 実エンジン / github: GitHub 規則のみ）")
+    ap.add_argument("--engines", default=None, metavar="LIST",
+                    help="full モードで使うエンジン（カンマ区切り、既定 katex,mathjax）")
+    ap.add_argument("--jobs", type=int, default=None, metavar="N",
+                    help="full モードの並列ワーカー数（0 = 自動）")
+    ap.add_argument("--cache", metavar="FILE", default=None,
+                    help="full モードの判定キャッシュファイル（- で無効）")
+    ap.add_argument("--node-modules", metavar="DIR", default=None,
+                    help="full モードで katex / @mathjax/src を探す node_modules ディレクトリ")
+    ap.add_argument("--node", metavar="BIN", default="node",
+                    help="full モードで使う Node.js 実行ファイル（既定 node）")
     ap.add_argument("--selftest", action="store_true", help="記録した GitHub の結果と突き合わせる")
     ap.add_argument("--verify-github", action="store_true", help="GitHub の API に投げ直して突き合わせる")
     ap.add_argument("--summary", action="store_true", help="規則ごとの件数だけ出す")
@@ -71,8 +83,67 @@ def parser():
             ap.add_argument("--name", metavar="NAME")
             ap.add_argument("--ratchet", metavar="FILE")
             ap.add_argument("--math-under", metavar="DIR")
+            ap.add_argument("--math-mode", choices=math.VALID_MODES, default=None)
     command("selftest", "種の木と数式の例で検査器を試す")
     return cli
+
+
+def _resolve_math_options(config, root_config, *, cli_max_spans=None, cli_mode=None,
+                          cli_engines=None, cli_jobs=None, cli_cache=None, cli_node_modules=None,
+                          cwd=None, run_mode=False):
+    def pick(getter):
+        val = getter(config) if config is not None else None
+        if val is None and root_config is not None:
+            val = getter(root_config)
+        return val
+
+    max_spans = cli_max_spans if cli_max_spans is not None else pick(lambda c: c.math_max_spans())
+    if max_spans is None:
+        max_spans = math.DEFAULT_MAX_MATH_SPANS
+    if max_spans < 0:
+        raise ValueError("--max-spans は 0 以上の整数で指定する")
+
+    mode = cli_mode
+    if mode is None and run_mode and config is not None:
+        mode = config.math_mode("run", "math_mode")
+    if mode is None:
+        mode = pick(lambda c: c.math_mode("math", "mode"))
+    if mode is None:
+        mode = math.DEFAULT_MODE
+
+    if cli_engines is not None:
+        engines = math.parse_engines(cli_engines)
+    else:
+        engines = pick(lambda c: c.math_engines()) or math.DEFAULT_ENGINES
+
+    jobs = cli_jobs if cli_jobs is not None else pick(lambda c: c.math_jobs())
+    if jobs is None:
+        jobs = math.DEFAULT_JOBS
+    if jobs < 0:
+        raise ValueError("--jobs は 0 以上の整数で指定する")
+
+    if cli_cache == "-":
+        cache_path = None
+    elif cli_cache is not None:
+        p = Path(cli_cache).expanduser()
+        cache_path = p if p.is_absolute() or cwd is None else (cwd / p)
+    else:
+        cache_path = pick(lambda c: c.math_path("cache"))
+
+    if cli_node_modules is not None:
+        p = Path(cli_node_modules).expanduser()
+        node_modules = p if p.is_absolute() or cwd is None else (cwd / p)
+    else:
+        node_modules = pick(lambda c: c.math_path("node_modules"))
+
+    return {
+        "max_spans": max_spans,
+        "mode": mode,
+        "engines": engines,
+        "jobs": jobs,
+        "cache_path": cache_path,
+        "node_modules": node_modules,
+    }
 
 
 def math_command(args, cwd):
@@ -90,15 +161,30 @@ def math_command(args, cwd):
         raise ValueError("検査するファイルかディレクトリを渡す")
     if args.max_spans is not None and args.max_spans < 0:
         raise ValueError("--max-spans は 0 以上の整数で指定する")
-    max_spans = args.max_spans
-    if args.repo:
-        top = git_root(cwd)
+    if args.jobs is not None and args.jobs < 0:
+        raise ValueError("--jobs は 0 以上の整数で指定する")
+
+    top = git_root(cwd)
+    if args.repo or args.config is not None:
         config = load_config(cwd, top, args.config)
         root_config = load_config(top, top) if top is not None and args.config is None else None
-        if max_spans is None:
-            max_spans = config.math_max_spans()
-            if max_spans is None and root_config is not None:
-                max_spans = root_config.math_max_spans()
+    else:
+        config = load_config(cwd, top)
+        root_config = load_config(top, top) if top is not None else None
+
+    opts = _resolve_math_options(
+        config, root_config,
+        cli_max_spans=args.max_spans,
+        cli_mode=args.mode,
+        cli_engines=args.engines,
+        cli_jobs=args.jobs,
+        cli_cache=args.cache,
+        cli_node_modules=args.node_modules,
+        cwd=cwd,
+    )
+    search_roots = tuple(r for r in (config.path.parent if config.path else None, top, cwd) if r is not None)
+
+    if args.repo:
         try:
             patterns = config.get("math", "paths", list)
             if patterns is None and root_config is not None:
@@ -112,15 +198,18 @@ def math_command(args, cwd):
             return 0
         inputs = ((os.path.relpath(top / name, cwd), top / name) for name in names)
     else:
-        if max_spans is None and args.config is not None:
-            max_spans = load_config(cwd, None, args.config).math_max_spans()
         inputs = named_files(args.paths, cwd)
         if args.list:
             print_lines(name for name, _ in inputs)
             return 0
     return math.check(
-        inputs, ignore=args.ignore, select=args.select, summary=args.summary,
-        max_spans=math.DEFAULT_MAX_MATH_SPANS if max_spans is None else max_spans,
+        inputs,
+        ignore=args.ignore,
+        select=args.select,
+        summary=args.summary,
+        node_bin=args.node,
+        search_roots=search_roots,
+        **opts,
     )
 
 
@@ -207,7 +296,7 @@ def print_lines(lines):
         print(line)
 
 
-def run(root, name, exempt, limits, under, config, top, explicit_config):
+def run(root, name, exempt, limits, under, config, top, explicit_config, math_mode=None):
     rc = 0
 
     def ng(message, details, hint):
@@ -263,16 +352,14 @@ def run(root, name, exempt, limits, under, config, top, explicit_config):
             root_config = load_config(top, top) if top is not None and explicit_config is None else None
             if patterns is None and root_config is not None:
                 patterns = root_config.get("math", "paths", list)
-            max_spans = config.math_max_spans()
-            if max_spans is None and root_config is not None:
-                max_spans = root_config.math_max_spans()
+            opts = _resolve_math_options(
+                config, root_config, cli_mode=math_mode, cwd=root, run_mode=True,
+            )
+            search_roots = tuple(r for r in (config.path.parent if config.path else None, top, root) if r is not None)
             names = repo_files(top, patterns, under)
             inputs = ((os.path.relpath(top / name, root), top / name) for name in names)
             with redirect_stdout(stdout), redirect_stderr(stderr):
-                failed = math.check(
-                    inputs,
-                    max_spans=math.DEFAULT_MAX_MATH_SPANS if max_spans is None else max_spans,
-                )
+                failed = math.check(inputs, search_roots=search_roots, **opts)
         except (OSError, ValueError) as exc:
             print(exc, file=stderr)
             failed = 1
@@ -319,7 +406,8 @@ def main(argv=None):
                 raise ValueError("--name または run.name を指定する")
             under = args.math_under or config.get("run", "math_under", str)
             return run(root, name, selected_path(args.exempt, config, "exempt"),
-                       selected_path(args.ratchet, config, "ratchet"), under, config, top, args.config)
+                       selected_path(args.ratchet, config, "ratchet"), under, config, top, args.config,
+                       math_mode=args.math_mode)
     except (OSError, ValueError) as exc:
         print(f"mdguard: {exc}", file=sys.stderr)
         return 2

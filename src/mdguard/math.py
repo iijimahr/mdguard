@@ -58,6 +58,16 @@ import urllib.request
 from dataclasses import dataclass
 from importlib.resources import files
 
+from .math_compat import (
+    DEFAULT_ENGINES,
+    DEFAULT_JOBS,
+    DEFAULT_MODE,
+    VALID_ENGINES,
+    VALID_MODES,
+    check_engines,
+    check_tex_compat,
+)
+
 ASCII_PUNCT = set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 # 標準の TeX の別名（\\thickspace・\\medspace は MathJax で確かめられなかったので \\mskip）
@@ -101,12 +111,16 @@ class Finding:
 
 @dataclass
 class Span:
-    kind: str     # inline / display / backtick
+    kind: str     # inline / display / backtick / fence
     start: int    # 段落の文字列の中の位置（開きの $ から閉じの $ の後ろまで）
     end: int
     src: str
     pos: tuple = (0, 0)   # 開きの $ の (行, 列)、1 始まり。lint_text が埋める
     endpos: tuple = (0, 0)   # 閉じの $ の後ろの (行, 列)
+    tex: str = ""         # 描画エンジンへ渡す TeX 本体
+    display: bool = False
+    in_table: bool = False
+    delim_len: int = 0
 
 
 def ws(c):
@@ -159,7 +173,9 @@ def mask_code(text):
             i = j
             continue
         if i > 0 and text[i - 1] == "$" and m.end() < len(text) and text[m.end()] == "$":
-            spans.append(Span("backtick", i - 1, m.end() + 1, text[i - 1:m.end() + 1]))
+            raw_src = text[i - 1:m.end() + 1]
+            spans.append(Span("backtick", i - 1, m.end() + 1, raw_src,
+                              tex=raw_src[2:-2], display=False, delim_len=2))
             for k in range(i - 1, m.end() + 1):
                 t[k] = "\0"
         else:
@@ -323,6 +339,9 @@ def lint_inline(para, in_table, out):
         out.append(Finding(ln, col, rule, msg))
 
     for sp in spans:
+        sp.in_table = in_table
+        if in_table:
+            sp.tex = sp.tex.replace(r"\|", "|")
         if in_table and "|" in sp.src:
             add(sp.start, "M9", "表の中の `|` は $`…`$ の中でもセルを割る（→ `\\vert` / `\\Vert`）")
     pairs, lone = dollar_pairs(text)
@@ -331,9 +350,11 @@ def lint_inline(para, in_table, out):
     strong_ends = {r["e"] for pr in emphasis_pairs(text) for r in pr if min(pr[0]["n"], pr[1]["n"]) >= 2}
     links = [(m.start(), m.end()) for m in re.finditer(r"\[([^\[\]]*)\]\(", text)]
     for o, c, n in pairs:
-        sp = Span("inline", o, c + n, para.text[o:c + n])
-        spans.append(sp)
         body = para.text[o + n:c]
+        tex_body = body.replace(r"\|", "|") if in_table else body
+        sp = Span("inline", o, c + n, para.text[o:c + n],
+                  tex=tex_body, display=(n == 2), in_table=in_table, delim_len=n)
+        spans.append(sp)
         if any(a < o and c + n < b for a, b in links):
             add(o, "M14", "リンクの文字の中の数式は表示されない")
         if "\0" in text[o + n:c]:
@@ -365,7 +386,7 @@ def lint_display(para, out):
     c = para.text.rindex("$$")
     body = para.text[o + 2:c]
     check_content(body, o + 2, True, False, add)
-    sp = Span("display", o, c + 2, para.text[o:c + 2])
+    sp = Span("display", o, c + 2, para.text[o:c + 2], tex=body, display=True, delim_len=2)
     check_emphasis(text, [sp], add)
     return [sp]
 
@@ -374,6 +395,7 @@ def split_lines(lines, math_fences):
     """各行を (種別, 内容の列, 内容, リスト内か, 行頭にリスト記号か) にする。"""
     info = []
     fence = None
+    fence_math = None  # [開始行, 本体行リスト]
     comment = False
     in_list = False
     prev_blank = True
@@ -386,13 +408,18 @@ def split_lines(lines, math_fences):
         m = RE_FENCE.match(ln)
         if fence:
             if m and m.group(2)[0] == fence[0] and len(m.group(2)) >= len(fence) and ln[m.end():].strip() == "":
+                if fence_math is not None:
+                    math_fences.append((fence_math[0], "\n".join(fence_math[1])))
+                    fence_math = None
                 fence = None
+            elif fence_math is not None:
+                fence_math[1].append(ln)
             info.append(("skip", 0, "", in_list, False))
             continue
         if m:
             fence = m.group(2)
             if m.group(3).strip().startswith("math"):
-                math_fences.append(len(info))
+                fence_math = [len(info), []]
             info.append(("skip", 0, "", in_list, False))
             continue
         if "<!--" in ln and "-->" not in ln.split("<!--", 1)[1]:
@@ -416,6 +443,8 @@ def split_lines(lines, math_fences):
             kind = "heading"
         info.append((kind, pm.end(), content, in_list, marker))
         prev_blank = blank
+    if fence_math is not None:
+        math_fences.append((fence_math[0], "\n".join(fence_math[1])))
     return info
 
 
@@ -479,9 +508,25 @@ def column_of(text, pos):
     return count - 1 if text.lstrip().startswith("|") else count
 
 
-def lint_text(src, *, max_spans=DEFAULT_MAX_MATH_SPANS):
+def _map_table_offset(raw_body, unescaped_off):
+    """表セルで `\\|` を `|` に解いたオフセットを元の文字列のオフセットへ戻す。"""
+    if r"\|" not in raw_body:
+        return unescaped_off
+    raw_i, unesc_i = 0, 0
+    while raw_i < len(raw_body) and unesc_i < unescaped_off:
+        if raw_body[raw_i:raw_i + 2] == r"\|":
+            raw_i += 2
+        else:
+            raw_i += 1
+        unesc_i += 1
+    return raw_i
+
+
+def lint_text(src, *, max_spans=DEFAULT_MAX_MATH_SPANS, mode=DEFAULT_MODE):
     if isinstance(max_spans, bool) or not isinstance(max_spans, int) or max_spans < 0:
         raise ValueError("max_spans は 0 以上の整数で指定する")
+    if mode not in VALID_MODES:
+        raise ValueError(f"mode は {', '.join(VALID_MODES)} のいずれかで指定する")
     lines = src.split("\n")
     math_fences = []
     info = split_lines(lines, math_fences)
@@ -566,7 +611,16 @@ def lint_text(src, *, max_spans=DEFAULT_MAX_MATH_SPANS):
             flush()
         cur.append((i, c0, content))
     flush()
-    spans = [((k + 1, 1), Span("fence", 0, 0, "", pos=(k + 1, 1))) for k in math_fences]
+    spans = [
+        ((k + 1, 1), Span("fence", 0, 0, "", pos=(k + 1, 1), tex=body, display=True))
+        for k, body in math_fences
+    ]
+    if mode == "fast":
+        for k, body in math_fences:
+            for off, rule, msg in check_tex_compat(body, display=True):
+                ln = k + 2 + body[:off].count("\n")
+                col = off - body.rfind("\n", 0, off)
+                out.append(Finding(ln, col, rule, msg))
     for kind, p in paras:
         found = []
         if kind == "display":
@@ -583,6 +637,13 @@ def lint_text(src, *, max_spans=DEFAULT_MAX_MATH_SPANS):
                     found.append(Finding(ln, col, "M18", f"{word}の列の数式は iOS Safari で先頭しか表示されない（→ 列を左寄せ `---` に）"))
         for s in sp:
             s.pos, s.endpos = p.where(s.start), p.where(s.end)
+            if mode == "fast":
+                raw_body = p.text[s.start + s.delim_len:s.end - s.delim_len] if s.delim_len else s.tex
+                for off, rule, msg in check_tex_compat(s.tex, display=s.display):
+                    raw_off = _map_table_offset(raw_body, off) if s.in_table else off
+                    pos = min(s.start + s.delim_len + raw_off, max(s.start, s.end - 1))
+                    ln, col = p.where(pos)
+                    found.append(Finding(ln, col, rule, msg))
             spans.append((s.pos, s))
         out += found
     spans.sort(key=lambda x: x[0])
@@ -609,7 +670,7 @@ def norm(s):
 
 def github_ok(src, rendered):
     """数式の候補がすべて、中身を変えずに math-renderer になったか。"""
-    _, spans = lint_text(src)
+    _, spans = lint_text(src, mode="github")
     got = re.findall(r"<math-renderer[^>]*>(.*?)</math-renderer>", rendered, re.S)
     rest = re.sub(r"<math-renderer.*?</math-renderer>|<code.*?</code>", "", rendered, flags=re.S)
     if "$" in rest:
@@ -641,7 +702,7 @@ def run_cases(live):
     bad = 0
     for pos, i in enumerate(order):
         cs = cases[i]
-        found, _ = lint_text(cs["src"])
+        found, _ = lint_text(cs["src"], mode="github")
         lint_ok = not found
         if live and not cs.get("api_blind"):
             gh = github_ok(cs["src"], got.get(pos, ""))
@@ -662,29 +723,135 @@ def run_cases(live):
     return 1 if bad else 0
 
 
-def check(inputs, *, ignore='', select='', summary=False, max_spans=DEFAULT_MAX_MATH_SPANS):
+def _rule_sort_key(rule):
+    order = {"M": 0, "C": 1, "K": 2, "J": 3}.get(rule[:1], 9)
+    num = int(rule[1:]) if rule[1:].isdigit() else 0
+    return (order, num, rule)
+
+
+def parse_engines(value):
+    """カンマ区切りまたは配列のエンジン指定を検証してタプルへ正規化する。"""
+    if isinstance(value, str):
+        raw = [part.strip() for part in value.split(",") if part.strip()]
+    else:
+        raw = [str(part).strip() for part in value if str(part).strip()]
+    if not raw:
+        raise ValueError(f"engines は {', '.join(VALID_ENGINES)} から 1 つ以上指定する")
+    seen = []
+    for item in raw:
+        if item not in VALID_ENGINES:
+            raise ValueError(f"未対応のエンジン '{item}'（指定可: {', '.join(VALID_ENGINES)}）")
+        if item not in seen:
+            seen.append(item)
+    return tuple(seen)
+
+
+def check(
+    inputs,
+    *,
+    ignore="",
+    select="",
+    summary=False,
+    max_spans=DEFAULT_MAX_MATH_SPANS,
+    mode=DEFAULT_MODE,
+    engines=DEFAULT_ENGINES,
+    jobs=DEFAULT_JOBS,
+    cache_path=None,
+    node_modules=None,
+    node_bin="node",
+    search_roots=(),
+):
+    if mode not in VALID_MODES:
+        raise ValueError(f"mode は {', '.join(VALID_MODES)} のいずれかで指定する")
+    if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 0:
+        raise ValueError("jobs は 0 以上の整数で指定する")
+    selected_engines = parse_engines(engines)
     ign = set(filter(None, ignore.split(",")))
     sel = set(filter(None, select.split(",")))
     total = {}
     unread = 0
-    for name, path in inputs:
-        try:
-            # CRLF だけを LF にする。read_text の改行の変換は単独の CR も改行にするので、
-            # raw でない "\rho" などの跡（行の途中の CR）が M17 で見つからなくなる
-            raw = sys.stdin.buffer.read() if path is None else path.read_bytes()
-            src = raw.decode("utf-8").replace("\r\n", "\n")
-        except (OSError, UnicodeDecodeError) as e:
-            print(f"{name}: 読めない（{e}）", file=sys.stderr)
-            unread += 1  # ★ 読めないファイルも不合格（黙って飛ばすと検査が消える）
-            continue
-        found, _ = lint_text(src, max_spans=max_spans)
+
+    def emit(name, found):
         for x in found:
             if x.rule in ign or (sel and x.rule not in sel):
                 continue
             total[x.rule] = total.get(x.rule, 0) + 1
             if not summary:
                 print(f"{name}:{x.line}:{x.col}: {x.rule} {x.msg}")
+
+    if mode != "full":
+        for name, path in inputs:
+            try:
+                # CRLF だけを LF にする。read_text の改行の変換は単独の CR も改行にするので、
+                # raw でない "\rho" などの跡（行の途中の CR）が M17 で見つからなくなる
+                raw = sys.stdin.buffer.read() if path is None else path.read_bytes()
+                src = raw.decode("utf-8").replace("\r\n", "\n")
+            except (OSError, UnicodeDecodeError) as e:
+                print(f"{name}: 読めない（{e}）", file=sys.stderr)
+                unread += 1  # ★ 読めないファイルも不合格（黙って飛ばすと検査が消える）
+                continue
+            found, _ = lint_text(src, max_spans=max_spans, mode=mode)
+            emit(name, found)
+    else:
+        # full モード: 全ファイルの数式を収集・重複排除してから Node.js エンジンを 1 回だけ起動する
+        records = []
+        unique_order = []
+        unique_seen = set()
+        for name, path in inputs:
+            try:
+                raw = sys.stdin.buffer.read() if path is None else path.read_bytes()
+                src = raw.decode("utf-8").replace("\r\n", "\n")
+            except (OSError, UnicodeDecodeError) as e:
+                print(f"{name}: 読めない（{e}）", file=sys.stderr)
+                unread += 1
+                continue
+            found, spans = lint_text(src, max_spans=max_spans, mode="github")
+            records.append((name, found, spans))
+            for sp in spans:
+                if not sp.tex.strip():
+                    continue
+                key = (sp.display, sp.tex)
+                if key not in unique_seen:
+                    unique_seen.add(key)
+                    unique_order.append(key)
+
+        # --select / --ignore でエンジン規則が不要なら Node.js を起動しない
+        active_engines = []
+        for eng, rule in (("katex", "K1"), ("mathjax", "J1")):
+            if eng not in selected_engines:
+                continue
+            if rule in ign or (sel and rule not in sel):
+                continue
+            active_engines.append(eng)
+
+        engine_errors = {}
+        if active_engines and unique_order:
+            engine_errors = check_engines(
+                unique_order,
+                engines=tuple(active_engines),
+                node_bin=node_bin,
+                node_modules=node_modules,
+                search_roots=search_roots,
+                jobs=jobs,
+                cache_path=cache_path,
+            )
+
+        for name, found, spans in records:
+            for sp in spans:
+                if not sp.tex.strip():
+                    continue
+                errs = engine_errors.get((sp.display, sp.tex))
+                if not errs:
+                    continue
+                k_err, m_err = errs
+                ln, col = sp.pos
+                if k_err is not None:
+                    found.append(Finding(ln, col, "K1", f"KaTeX 描画エラー: {k_err}"))
+                if m_err is not None:
+                    found.append(Finding(ln, col, "J1", f"MathJax 描画エラー: {m_err}"))
+            found.sort(key=lambda f: (f.line, f.col, _rule_sort_key(f.rule)))
+            emit(name, found)
+
     if summary or total:
-        key = lambda r: int(r[1:])
-        print("計 " + "  ".join(f"{r} {total[r]}" for r in sorted(total, key=key)) if total else "計 0", file=sys.stderr)
+        print("計 " + "  ".join(f"{r} {total[r]}" for r in sorted(total, key=_rule_sort_key)) if total else "計 0", file=sys.stderr)
     return 1 if total or unread else 0

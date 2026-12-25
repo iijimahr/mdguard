@@ -127,6 +127,36 @@ class Config:
             raise ValueError(f"{self.path}: math.max_spans は 0 以上の整数で指定する")
         return value
 
+    def math_mode(self, section="math", key="mode"):
+        value = self.get(section, key, str)
+        if value is not None and value not in ("fast", "full", "github"):
+            raise ValueError(f"{self.path}: {section}.{key} は fast・full・github のいずれかで指定する")
+        return value
+
+    def math_engines(self):
+        value = self.table(self.data, "math").get("engines")
+        if value is None:
+            return None
+        if not isinstance(value, list) or not value or not all(isinstance(item, str) and item for item in value):
+            raise ValueError(f"{self.path}: math.engines は空でないエンジン名の配列で指定する")
+        for item in value:
+            if item not in ("katex", "mathjax"):
+                raise ValueError(f"{self.path}: math.engines に未対応のエンジン {item!r} がある（katex / mathjax）")
+        return tuple(dict.fromkeys(value))
+
+    def math_jobs(self):
+        value = self.table(self.data, "math").get("jobs")
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+            raise ValueError(f"{self.path}: math.jobs は 0 以上の整数で指定する")
+        return value
+
+    def math_path(self, key):
+        value = self.get("math", key, str)
+        if value is None:
+            return None
+        path = Path(value).expanduser()
+        return path if path.is_absolute() else (self.path.parent / path)
+
     def style_int(self, key, minimum=0):
         value = self.table(self.data, "style").get(key)
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < minimum):
