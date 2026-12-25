@@ -1,0 +1,10 @@
+{
+  "name": "mdguard-math-engine",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Optional Node.js KaTeX and MathJax engine dependencies for mdguard math --mode full",
+  "dependencies": {
+    "@mathjax/src": "^4.1.0",
+    "katex": "^0.16.0 || ^0.19.0"
+  }
+}

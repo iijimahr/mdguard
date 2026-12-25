@@ -2,7 +2,7 @@
 
 mdguard は Markdown を検査する CLI です。
 
-- GitHub で表示が崩れる数式を見つけます。
+- GitHub・KaTeX・MathJax で表示が崩れる数式を見つけます。
 - ファイルやディレクトリの索引への掲載漏れを見つけます。
 - 相対リンクのリンク先を確認します。
 - 文書の指標を記録した上限と比べます（ラチェット）。
@@ -10,7 +10,15 @@ mdguard は Markdown を検査する CLI です。
 
 ## インストール
 
-Python 3.11 以上が必要です。実行時に使う Python ライブラリは標準ライブラリのみです。設定で数式の対象を選ぶ `math --repo` と `run` の数式検査には Git が必要です。
+Python 3.11 以上が必要です。普段使いモード（`fast`）と文書検査・文章構造検査で使う Python ライブラリは標準ライブラリのみです。設定で数式の対象を選ぶ `math --repo` と `run` の数式検査には Git が必要です。
+
+実エンジンを使う本格診断モード（`math --mode full`）を使う場合のみ、Node.js と `katex`・`@mathjax/src` が追加で必要です（ブラウザは不要）。全リポジトリ共通のユーザーキャッシュへ入れる例:
+
+```sh
+npm install --prefix ~/.cache/mdguard/engine katex @mathjax/src
+```
+
+あるいは検査対象リポジトリの `node_modules` に `katex` と `@mathjax/src` を入れるか、`--node-modules DIR` / `MDGUARD_NODE_MODULES` / `[math].node_modules` で場所を指定できます。
 
 mdguard のソースディレクトリで実行します。
 
@@ -89,7 +97,7 @@ OK  文書の数式が GitHub で壊れない（文書: mdguard math --repo --un
 
 ### `math`
 
-GitHub で表示が崩れる数式を検出します。
+GitHub・KaTeX・MathJax で表示が崩れる数式を検出します。
 
 ```sh
 mdguard math README.md guides/
@@ -97,9 +105,19 @@ printf '%s\n' '値$x$' | mdguard math -
 mdguard math --select M6 --summary README.md
 mdguard math --ignore M13,M5 README.md
 mdguard math --repo --under guides --list
+mdguard math --mode full --cache .cache/mdguard-math.json --repo
+mdguard math --mode github README.md
 ```
 
 - ファイルとディレクトリを指定できます。標準入力は `-` で指定します。
+- `--mode` で検査モードを切り替えます（既定 `fast`）。
+  - `fast`（普段使いモード）: Python 標準ライブラリのみで動作し、既存の GitHub 規則（`M1`–`M19`）に加えて KaTeX・MathJax 互換の軽量静的検査（`C1`–`C5`）を実行します。
+  - `full`（本格診断モード）: `M1`–`M19` に加え、Node.js 上で実際の `katex`（`renderToString`）と `@mathjax/src`（TeX コンパイル段）を直接実行し、網羅的な描画互換性検査（`K1`・`J1`）を行います。式の重複排除・並列ワーカー（`worker_threads`）・判定キャッシュにより CI でも実用的な速度で動作します。
+  - `github`: 既存の GitHub 固有規則（`M1`–`M19`）のみを実行します。
+- `--engines LIST` は `full` モードで使うエンジンをカンマ区切りで指定します（既定 `katex,mathjax`）。
+- `--jobs N` は `full` モードの並列ワーカー数を指定します（既定 `0` = 自動 `min(4, CPU)`、`1` 以上で固定）。
+- `--cache FILE` は `full` モードのエンジン判定キャッシュファイルを指定します（`-` で設定のキャッシュを無効化）。バージョン（`katex` / `@mathjax/src`）が変わると自動失効し、全件ヒット時は Node.js を起動しません。
+- `--node-modules DIR` は `full` モードで `katex`・`@mathjax/src` を探す `node_modules` ディレクトリを指定します。`--node BIN` は使う Node.js 実行ファイル（既定 `node`）を指定します。
 - `--select` は指定した規則だけを検査し、`--ignore` は指定した規則を除きます。複数の規則はカンマ区切りです。
 - `--max-spans N` は M19 で検査する 1 ファイルあたりの数式の上限を変えます（既定 `900`、`0` で無効）。
 - `--summary` は個別の診断を省き、規則ごとの件数を標準エラー出力に表示します。
@@ -108,7 +126,7 @@ mdguard math --repo --under guides --list
 - `math --selftest` は保存済みの数式例と照合します。
 - `math --verify-github` は数式例を GitHub の Markdown API に送信し、取得した結果と照合します。mdguard が外部通信するのはこのオプションを指定したときだけです。
 
-**終了コード**　`0` は検出なし、一覧表示の成功、または数式例の一致です。`1` は検出、読み取り失敗、`--repo` の対象が 0 本の場合などです。`2` は引数の誤りや設定ファイルの読み込み失敗などです。
+**終了コード**　`0` は検出なし、一覧表示の成功、または数式例の一致です。`1` は検出、読み取り失敗、`--repo` の対象が 0 本の場合などです。`2` は引数の誤り、設定ファイルの読み込み失敗、`--mode full` で Node.js や `katex` / `@mathjax/src` が見つからない場合などです。
 
 ### `style`
 
@@ -173,7 +191,7 @@ mdguard ratchet . checks/limits.txt
 
 ```sh
 mdguard run .
-mdguard run . --name 文書 --exempt checks/index-exempt.txt --ratchet checks/limits.txt --math-under guides
+mdguard run . --name 文書 --exempt checks/index-exempt.txt --ratchet checks/limits.txt --math-under guides --math-mode full
 ```
 
 検査ごとに `OK` または `NG` の行が出ます。`NG` の下には詳細を先頭 10 行まで表示し、続けて対処のヒントを表示します。
@@ -210,6 +228,11 @@ mdguard selftest
 |---|---|---|---|
 | `paths` | 文字列の配列 | 未設定 | Git ルート相対の Git pathspec。`math --repo` の対象を選ぶ |
 | `max_spans` | 0 以上の整数 | `900` | 1 ファイルに含められる数式の個数の上限（M19）。`0` で無効 |
+| `mode` | 文字列 | `"fast"` | 検査モード（`"fast"`・`"full"`・`"github"`） |
+| `engines` | 文字列の配列 | `["katex", "mathjax"]` | `full` モードで使うエンジン（`"katex"`・`"mathjax"`） |
+| `jobs` | 0 以上の整数 | `0` | `full` モードの並列ワーカー数（`0` で自動 `min(4, CPU)`） |
+| `cache` | 文字列 | 未設定 | `full` モードの判定キャッシュファイル（設定ファイル相対） |
+| `node_modules` | 文字列 | 未設定 | `full` モードの `node_modules` ディレクトリ（設定ファイル相対） |
 
 ### `[style]`
 
@@ -298,6 +321,7 @@ source_refs 2
 | `ratchet` | 文字列 | 未設定 | ラチェットの上限ファイル。`ratchet` でも使用 |
 | `math_under` | 文字列 | 未設定 | 数式の対象ディレクトリ。Git ルート相対 |
 | `math_paths` | 文字列の配列 | `math.paths` | `run` の数式対象だけを上書きする Git pathspec |
+| `math_mode` | 文字列 | `math.mode`（既定 `"fast"`） | `run` の数式検査モードだけを上書きする（`"fast"`・`"full"`・`"github"`） |
 
 ## 細則
 
@@ -383,6 +407,20 @@ source_refs 2
 M15・M16・M18・M19 はブラウザーでの描画時に起きます。M18・M19 は GitHub の API の出力（HTML）では正常です。M18 の該当する例には iOS Safari での目視結果を記録しており、`math --verify-github` でもその記録を参照します。
 
 M17 は数式に限らずファイル全体を検査します。M17・M19 は GitHub の表示と突き合わせる例の表（`cases.json`）には含めず、単体テストで確かめます。
+
+### KaTeX・MathJax 互換の規則（`fast` / `full`）
+
+| 規則 | モード | 検出する書き方 |
+|---|---|---|
+| C1 | `fast` | TeX 構文の対応崩れ（波括弧 `{}`・`\begin{…}`/`\end{…}`・`\left`/`\right` の不一致・未閉じ） |
+| C2 | `fast` | 添字・上付きの二重指定（`x^a^b`・`x_a_b`・`x^2'`・`x'_1^2` 等。`x'^2` は TeX 仕様どおり許容） |
+| C3 | `fast` | `_`・`^` の直後に波括弧なしで置かれた演算子・書体切替マクロ（`f_\max`・`g_\min`・`x_\sin`・`x_\rm` 等。KaTeX 等でエラー → `f_{\max}`） |
+| C4 | `fast` | マクロ名直後の `@`（`F_\zeta@30^\circ` 等。KaTeX は `@` をマクロ名に含め未定義エラー → `F_{\zeta}@` または空白を挟む） |
+| C5 | `fast` | KaTeX / MathJax の片方で未対応の既知マクロ・環境（`\bm`・`\coloneqq`・`dcases`・`eqnarray`・`multline`・`\eqref`・`\sideset` 等）、またはインライン数式 `$…$` 内の display 専用環境（`align`・`equation`・`gather` 等） |
+| K1 | `full` | 実エンジン KaTeX（`katex.renderToString`、`throwOnError: true`）による描画エラー |
+| J1 | `full` | 実エンジン MathJax（`@mathjax/src` の標準 Web 構成 TeX コンパイル段、`noundefined` / `noerrors` 無効）による描画エラー |
+
+`full` モードでは実エンジンの `K1`・`J1` が静的ヒューリスティクス `C1`–`C5` を置き換えるため、同一箇所の重複報告は起きません（既存の GitHub 規則 `M1`–`M19` はどちらのモードでも実行されます）。
 
 ## 文章構造の規則（`style`）
 

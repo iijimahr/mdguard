@@ -1,1 +1,1 @@
-include tests/__init__.py tests/cases.json
+include tests/__init__.py tests/cases.json src/mdguard/engine/*.cjs src/mdguard/engine/package.json

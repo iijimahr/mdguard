@@ -163,5 +163,24 @@ def run_selftest():
             print(f"    {line}")
     else:
         print("OK  文章構造の番人が S1〜S6 の種 6 種を拾い、正常な入れ子箇条書きでは黙る")
+    compat_errors = []
+    bad_compat = (
+        "$\\frac{a}{b$ と $x^2^3$ と $f_\\max$ と $F_\\zeta@$ と $\\bm{x}$\n"
+    )
+    got_compat = sorted({f.rule for f in math.lint_text(bad_compat, mode="fast")[0]})
+    if got_compat != ["C1", "C2", "C3", "C4", "C5"]:
+        compat_errors.append(f"compat 違反種: {got_compat!r}")
+    good_compat = (
+        "$\\frac{a}{b}$ と $x^{2^3}$ と $f_{\\max}$ と $F_{\\zeta}@$ と $\\boldsymbol{x}$\n"
+    )
+    got_compat_clean = math.lint_text(good_compat, mode="fast")[0]
+    if got_compat_clean:
+        compat_errors.append(f"compat 正常例: {got_compat_clean!r}")
+    if compat_errors:
+        print("NG  数式互換の番人が種を拾い違えた")
+        for line in compat_errors:
+            print(f"    {line}")
+    else:
+        print("OK  数式互換の番人が C1〜C5 の種 5 種を拾い、KaTeX・MathJax 共通記法では黙る")
     math_status = math.run_cases(live=False)
-    return int(bool(index_errors or ratchet_errors or style_errors or math_status))
+    return int(bool(index_errors or ratchet_errors or style_errors or compat_errors or math_status))
