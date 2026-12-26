@@ -86,6 +86,41 @@ class MathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lint_text("$x$\n", max_spans=True)
 
+    def test_math_tag_macro(self):
+        def found(src, mode="fast"):
+            return [(f.line, f.col, f.rule, f.msg) for f in lint_text(src, mode=mode)[0]]
+
+        # 複数行 $$ ブロックの \tag・\tag*
+        block = "$$\nE = mc^2 \\tag{1}\n$$\n\n$$\nx = 1 \\tag*{Eq. 2}\n$$\n"
+        got = found(block, mode="github")
+        self.assertEqual([x[:3] for x in got], [(2, 10, "M20"), (6, 7, "M20")])
+        self.assertIn("`\\tag`", got[0][3])
+        self.assertIn("`\\tag*`", got[1][3])
+        self.assertEqual([x[:3] for x in found(block, mode="fast")], [(2, 10, "M20"), (6, 7, "M20")])
+
+        # 1 行 $$・インライン $・$`…`$・```math フェンス・表セル（\| 含む）
+        single = "$$a = b \\tag{3}$$\n"
+        self.assertEqual([x[:3] for x in found(single, mode="github")], [(1, 9, "M20")])
+        inline = "式 $x \\tag{4}$ なり\n"
+        self.assertEqual([x[:3] for x in found(inline, mode="github")], [(1, 6, "M20")])
+        bt = "式 $`x \\tag{5}`$ なり\n"
+        self.assertEqual([x[:3] for x in found(bt, mode="github")], [(1, 7, "M20")])
+        fence = "```math\na = 1\nb = 2 \\tag{6}\n```\n"
+        self.assertEqual([x[:3] for x in found(fence, mode="github")], [(3, 7, "M20")])
+        tbl = "| a |\n| --- |\n| $\\|x\\| \\tag{7}$ |\n"
+        self.assertEqual([x[:3] for x in found(tbl, mode="github")], [(3, 10, "M20")])
+
+        # 誤検出しない正常例: \qquad \text{(1)}・% コメント・\\tag・別マクロ \tagfoo・コードスパン・通常フェンス
+        clean = (
+            "$$\nE = mc^2 \\qquad \\text{(1)}\n$$\n\n"
+            "$$\n% \\tag{1}\na \\\\\ntag\n$$\n\n"
+            "インライン `\\tag{1}` と $a \\\\tag$ と $\\tagfoo{1}$ は対象外\n\n"
+            "```latex\nE = mc^2 \\tag{1}\n```\n"
+        )
+        # a \\tag は M6 が反応しうるため M20 のみを照合
+        m20_only = [x for x in found(clean, mode="github") if x[2] == "M20"]
+        self.assertEqual(m20_only, [])
+
     def test_github_requires_opt_in(self):
         with patch("mdguard.math.render_github") as render, patch("sys.stdout"):
             self.assertEqual(run_cases(live=False), 0)
