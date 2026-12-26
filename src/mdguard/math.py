@@ -48,6 +48,10 @@ M15・M16 は Markdown の後の MathJax の段で起きる。例の表で api_b
       GitHub のブラウザー描画では数式が多すぎると途中から先がすべて
       `Unable to render expression.` になることがある（API の出力は正常）。
       → 単独の数値や単純な変数の `$…$` を外すか文書を分ける
+  M20 数式中の `\\tag{…}`・`\\tag*{…}`。
+      GitHub のブラウザー描画（MathJax / MathML）では `<mlabeledtr>` のレイアウト不具合で
+      数式全体が 1 文字幅の縦列に潰れることがある（API の出力は正常）。
+      → `\\tag` を外すか `\\qquad \\text{(番号)}` に置き換える
 """
 import html
 import json
@@ -66,6 +70,7 @@ from .math_compat import (
     VALID_MODES,
     check_engines,
     check_tex_compat,
+    tokenize_tex,
 )
 
 ASCII_PUNCT = set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
@@ -508,6 +513,28 @@ def column_of(text, pos):
     return count - 1 if text.lstrip().startswith("|") else count
 
 
+def _find_tag_macros(tex):
+    """TeX 本体から `\\tag` / `\\tag*` の (オフセット, 表記) を返す（`%` コメント・`\\\\tag`・`\\verb` は除く）。"""
+    out = []
+    tokens = tokenize_tex(tex)
+    n = len(tokens)
+    for i, tok in enumerate(tokens):
+        if tok.kind == "MACRO" and tok.value == "tag":
+            j = i + 1
+            while j < n and tokens[j].kind == "SPACE":
+                j += 1
+            starred = j < n and tokens[j].kind == "TEXT" and tokens[j].value == "*"
+            out.append((tok.pos, r"\tag*" if starred else r"\tag"))
+    return out
+
+
+def _m20_msg(macro):
+    return (
+        f"`{macro}` は GitHub のブラウザー描画で数式全体が縦 1 列に潰れることがある"
+        "（→ `\\tag` を外すか `\\qquad \\text{(番号)}` に）"
+    )
+
+
 def _map_table_offset(raw_body, unescaped_off):
     """表セルで `\\|` を `|` に解いたオフセットを元の文字列のオフセットへ戻す。"""
     if r"\|" not in raw_body:
@@ -615,6 +642,11 @@ def lint_text(src, *, max_spans=DEFAULT_MAX_MATH_SPANS, mode=DEFAULT_MODE):
         ((k + 1, 1), Span("fence", 0, 0, "", pos=(k + 1, 1), tex=body, display=True))
         for k, body in math_fences
     ]
+    for k, body in math_fences:
+        for off, macro in _find_tag_macros(body):
+            ln = k + 2 + body[:off].count("\n")
+            col = off - body.rfind("\n", 0, off)
+            out.append(Finding(ln, col, "M20", _m20_msg(macro)))
     if mode == "fast":
         for k, body in math_fences:
             for off, rule, msg in check_tex_compat(body, display=True):
@@ -637,8 +669,13 @@ def lint_text(src, *, max_spans=DEFAULT_MAX_MATH_SPANS, mode=DEFAULT_MODE):
                     found.append(Finding(ln, col, "M18", f"{word}の列の数式は iOS Safari で先頭しか表示されない（→ 列を左寄せ `---` に）"))
         for s in sp:
             s.pos, s.endpos = p.where(s.start), p.where(s.end)
+            raw_body = p.text[s.start + s.delim_len:s.end - s.delim_len] if s.delim_len else s.tex
+            for off, macro in _find_tag_macros(s.tex):
+                raw_off = _map_table_offset(raw_body, off) if s.in_table else off
+                pos = min(s.start + s.delim_len + raw_off, max(s.start, s.end - 1))
+                ln, col = p.where(pos)
+                found.append(Finding(ln, col, "M20", _m20_msg(macro)))
             if mode == "fast":
-                raw_body = p.text[s.start + s.delim_len:s.end - s.delim_len] if s.delim_len else s.tex
                 for off, rule, msg in check_tex_compat(s.tex, display=s.display):
                     raw_off = _map_table_offset(raw_body, off) if s.in_table else off
                     pos = min(s.start + s.delim_len + raw_off, max(s.start, s.end - 1))

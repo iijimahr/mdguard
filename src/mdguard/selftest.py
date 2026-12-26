@@ -182,5 +182,20 @@ def run_selftest():
             print(f"    {line}")
     else:
         print("OK  数式互換の番人が C1〜C5 の種 5 種を拾い、KaTeX・MathJax 共通記法では黙る")
+    tag_errors = []
+    bad_tag = "$$\nE = mc^2 \\tag{1}\n$$\n\n$$\nx = 1 \\tag*{Eq. 2}\n$$\n"
+    got_tag = [(f.line, f.col, f.rule) for f in math.lint_text(bad_tag, mode="github")[0]]
+    if got_tag != [(2, 10, "M20"), (6, 7, "M20")]:
+        tag_errors.append(f"M20 違反種: {got_tag!r}")
+    good_tag = "$$\nE = mc^2 \\qquad \\text{(1)}\n$$\n\n$$\n% \\tag{1}\na \\\\\ntag\n$$\n"
+    got_tag_clean = math.lint_text(good_tag, mode="github")[0]
+    if got_tag_clean:
+        tag_errors.append(f"M20 正常例: {got_tag_clean!r}")
+    if tag_errors:
+        print("NG  \\tag の番人（M20）が種を拾い違えた")
+        for line in tag_errors:
+            print(f"    {line}")
+    else:
+        print("OK  \\tag の番人（M20）が \\tag・\\tag* を拾い、\\qquad \\text{(1)}・コメント・改行後 tag では黙る")
     math_status = math.run_cases(live=False)
-    return int(bool(index_errors or ratchet_errors or style_errors or compat_errors or math_status))
+    return int(bool(index_errors or ratchet_errors or style_errors or compat_errors or tag_errors or math_status))
