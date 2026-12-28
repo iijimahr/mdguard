@@ -111,7 +111,7 @@ mdguard math --mode github README.md
 
 - ファイルとディレクトリを指定できます。標準入力は `-` で指定します。
 - `--mode` で検査モードを切り替えます（既定 `fast`）。
-  - `fast`（普段使いモード）: Python 標準ライブラリのみで動作し、既存の GitHub 規則（`M1`–`M20`）に加えて KaTeX・MathJax 互換の軽量静的検査（`C1`–`C5`）を実行します。
+  - `fast`（普段使いモード）: Python 標準ライブラリのみで動作し、既存の GitHub 規則（`M1`–`M20`）に加えて KaTeX・MathJax 互換の軽量静的検査（`C1`–`C6`）を実行します。
   - `full`（本格診断モード）: `M1`–`M20` に加え、Node.js 上で実際の `katex`（`renderToString`）と `@mathjax/src`（TeX コンパイル段）を直接実行し、網羅的な描画互換性検査（`K1`・`J1`）を行います。式の重複排除・並列ワーカー（`worker_threads`）・判定キャッシュにより CI でも実用的な速度で動作します。
   - `github`: 既存の GitHub 固有規則（`M1`–`M20`）のみを実行します。
 - `--engines LIST` は `full` モードで使うエンジンをカンマ区切りで指定します（既定 `katex,mathjax`）。
@@ -417,11 +417,12 @@ M17 は数式に限らずファイル全体を検査します。M17・M19・M20 
 | C2 | `fast` | 添字・上付きの二重指定（`x^a^b`・`x_a_b`・`x^2'`・`x'_1^2` 等。`x'^2` は TeX 仕様どおり許容） |
 | C3 | `fast` | `_`・`^` の直後に波括弧なしで置かれた演算子・書体切替マクロ（`f_\max`・`g_\min`・`x_\sin`・`x_\rm` 等。KaTeX 等でエラー → `f_{\max}`） |
 | C4 | `fast` | マクロ名直後の `@`（`F_\zeta@30^\circ` 等。KaTeX は `@` をマクロ名に含め未定義エラー → `F_{\zeta}@` または空白を挟む） |
-| C5 | `fast` | KaTeX / MathJax の片方で未対応の既知マクロ・環境（`\bm`・`\coloneqq`・`dcases`・`eqnarray`・`multline`・`\eqref`・`\sideset` 等）、またはインライン数式 `$…$` 内の display 専用環境（`align`・`equation`・`gather` 等） |
+| C5 | `fast` | KaTeX / MathJax の片方で未対応の既知マクロ・環境（`\bm`・`\lparen`・`\rparen`・`\coloneqq`・`dcases`・`eqnarray`・`multline`・`\eqref`・`\sideset` 等）、またはインライン数式 `$…$` 内の display 専用環境（`align`・`equation`・`gather` 等） |
+| C6 | `fast` | KaTeX・MathJax のどちらの標準構成にも定義がない未定義マクロ（`\newcommand`・`\def`・`\let` 等で式内定義されたものは除く） |
 | K1 | `full` | 実エンジン KaTeX（`katex.renderToString`、`throwOnError: true`）による描画エラー |
 | J1 | `full` | 実エンジン MathJax（`@mathjax/src` の標準 Web 構成 TeX コンパイル段、`noundefined` / `noerrors` 無効）による描画エラー |
 
-`full` モードでは実エンジンの `K1`・`J1` が静的ヒューリスティクス `C1`–`C5` を置き換えるため、同一箇所の重複報告は起きません（既存の GitHub 規則 `M1`–`M20` はどちらのモードでも実行されます）。
+`full` モードでは実エンジンの `K1`・`J1` が静的ヒューリスティクス `C1`–`C6` を置き換えるため、同一箇所の重複報告は起きません（既存の GitHub 規則 `M1`–`M20` はどちらのモードでも実行されます）。
 
 ## 文章構造の規則（`style`）
 

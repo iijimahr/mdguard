@@ -1,7 +1,7 @@
 """KaTeX と MathJax の両方での数式描画互換性を検査する。
 
 2 つの検査モードを提供する。
-- fast（普段使いモード）: Python 標準ライブラリのみで動作する軽量な静的検査（C1〜C5）。
+- fast（普段使いモード）: Python 標準ライブラリのみで動作する軽量な静的検査（C1〜C6）。
 - full（本格診断モード）: Node.js 上で katex と @mathjax/src を直接実行する実エンジン検査（K1・J1）。
 
 規則
@@ -10,6 +10,7 @@
   C3  `_`・`^` 直後の波括弧なし演算子・書体切替マクロ（`f_\\max` 等。KaTeX 等でエラー）
   C4  マクロ名直後の `@`（`\\zeta@` 等。KaTeX は `@` をマクロ名に含め未定義扱い）
   C5  KaTeX / MathJax の片方で未対応の既知マクロ・環境、またはインライン数式内の display 専用環境
+  C6  KaTeX・MathJax のどちらの標準構成にも定義がない未定義マクロ
   K1  KaTeX エンジンによる描画エラー（full モード）
   J1  MathJax エンジンによる描画エラー（full モード）
 """
@@ -24,6 +25,13 @@ import subprocess
 from dataclasses import dataclass
 from importlib.resources import as_file, files
 from pathlib import Path
+
+from .math_macros import (
+    COMMON_MATH_MACROS,
+    KATEX_UNSUPPORTED_MACROS,
+    M15_HANDLED_MACROS,
+    MATHJAX_UNSUPPORTED_MACROS,
+)
 
 VALID_MODES = ("fast", "full", "github")
 VALID_ENGINES = ("katex", "mathjax")
@@ -77,27 +85,18 @@ MATHJAX_UNSUPPORTED_ENVS = frozenset({
     "matrix*", "pmatrix*", "bmatrix*", "Bmatrix*", "vmatrix*", "Vmatrix*",
 })
 
-# KaTeX 未対応マクロ（MathJax 標準構成では通る）
-KATEX_UNSUPPORTED_MACROS = frozenset({
-    "label", "ref", "eqref", "sideset", "unicode", "class", "cssId", "style",
-    "bbox", "enclose", "shoveleft", "shoveright", "DeclareMathOperator",
-    "newenvironment", "renewenvironment", "mathtip", "texttip", "toggle",
-    "ce", "pu", "ketbra", "cancelto", "U",
-})
-
-# MathJax 標準構成で未対応の KaTeX マクロ（`\thickspace`・`\medspace` は M15 が担当するため除く）
-MATHJAX_UNSUPPORTED_MACROS = frozenset({
-    "bm", "KaTeX", "htmlClass", "htmlId", "htmlStyle", "htmlData",
-    "coloneqq", "eqqcolon", "coloneq", "eqcolon", "vcentcolon", "dblcolon",
-    "gdef", "edef", "xdef", "providecommand", "sout", "phase", "includegraphics",
-    "overgroup", "undergroup", "Overrightarrow", "utilde", "widecheck",
-    "mathllap", "mathrlap", "mathclap",
-    "xleftrightarrow", "xhookleftarrow", "xhookrightarrow",
-    "xleftharpoonup", "xrightharpoonup", "xleftrightharpoons", "xrightleftharpoons",
-})
+# KaTeX / MathJax 片方未対応・共通既知マクロ表は `.math_macros`（実エンジン検証済み）から読み込む。
 
 MACRO_HINTS = {
     "bm": r"`\boldsymbol{…}`",
+    "lparen": r"通常の `(` や `\left.(…)\right\vert_x`・`\lbrack…\rbrack_x`",
+    "rparen": r"通常の `)` や `\left.(…)\right\vert_x`・`\lbrack…\rbrack_x`",
+    "llbracket": r"`\lbrack\lbrack`",
+    "rrbracket": r"`\rbrack\rbrack`",
+    "argmax": r"`\arg\max`",
+    "argmin": r"`\arg\min`",
+    "degree": r"`^\circ`",
+    "mbox": r"`\text{…}`",
     "coloneqq": r"`:=`",
     "eqqcolon": r"`=:`",
     "coloneq": r"`:=`",
@@ -112,7 +111,9 @@ MACRO_HINTS = {
 }
 
 RE_DEFINED_MACRO = re.compile(
-    r"\\(?:(?:re)?newcommand\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?|[gex]?def\s*\\([A-Za-z]+)|DeclareMathOperator\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?)"
+    r"\\(?:(?:re|provide)?newcommand\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?|"
+    r"(?:[gex]?def|let)\s*\\([A-Za-z]+)|"
+    r"DeclareMathOperator\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?)"
 )
 RE_DEFINED_ENV = re.compile(r"\\(?:re)?newenvironment\*?\s*\{([A-Za-z*]+)\}")
 
@@ -226,7 +227,7 @@ def _find_matching_rbrace(tokens: list[Token], lbrace_idx: int) -> int:
 
 
 def check_tex_compat(tex: str, *, display: bool) -> list[tuple[int, str, str]]:
-    """単一数式の TeX 本体を軽量静的検査（C1〜C5）し、[(tex 内オフセット, rule, msg), ...] を返す。"""
+    """単一数式の TeX 本体を軽量静的検査（C1〜C6）し、[(tex 内オフセット, rule, msg), ...] を返す。"""
     if not tex.strip():
         return []
     tokens = tokenize_tex(tex)
@@ -310,7 +311,7 @@ def check_tex_compat(tex: str, *, display: bool) -> list[tuple[int, str, str]]:
                     findings.append((tok.pos, "C1", "対応する `\\left` のない `\\right` がある"))
                 else:
                     left_stack.pop()
-            elif tok.value not in defined_macros:
+            elif tok.value not in defined_macros and tok.value not in M15_HANDLED_MACROS:
                 if tok.value in KATEX_UNSUPPORTED_MACROS:
                     hint = MACRO_HINTS.get(tok.value)
                     findings.append((
@@ -324,6 +325,11 @@ def check_tex_compat(tex: str, *, display: bool) -> list[tuple[int, str, str]]:
                         tok.pos, "C5",
                         f"`\\{tok.value}` は MathJax 標準構成で未対応"
                         + (f"（→ {hint}）" if hint else ""),
+                    ))
+                elif tok.value not in COMMON_MATH_MACROS:
+                    findings.append((
+                        tok.pos, "C6",
+                        f"`\\{tok.value}` は KaTeX・MathJax 標準構成に定義がない未定義マクロ",
                     ))
         i += 1
 

@@ -102,8 +102,26 @@ class FastCompatUnitTests(unittest.TestCase):
         self.assertEqual(self.rules("$$\n\\begin{align}\na &= b\n\\end{align}\n$$\n"), [])
         # Locally defined macro via \def is not flagged as unsupported
         self.assertEqual(self.rules("$\\def\\bm#1{\\boldsymbol{#1}}\\bm{x}$\n"), [])
-        # ```math fence body is also checked by C1-C5
+        # \lparen / \rparen (KaTeX-only, MathJax J1) are caught by C5
+        self.assertEqual(self.rules("$\\lparen x \\rparen_a$\n"), [(1, 2, "C5"), (1, 12, "C5")])
+        # Valid M7 alternatives are accepted cleanly
+        self.assertEqual(self.rules("$\\left.(x)\\right\\vert_a$ と $\\lbrack x \\rbrack_a$\n"), [])
+        # ```math fence body is also checked by C1-C6
         self.assertEqual(self.rules("```math\nf_\\max = 1\n```\n"), [(2, 3, "C3")])
+
+    def test_c6_undefined_macro_in_fast_mode(self):
+        # Unknown macros (typos or custom macros without local definition) trigger C6
+        self.assertEqual(self.rules("$\\unknownmacroxyz{a}$\n"), [(1, 2, "C6")])
+        self.assertEqual(self.rules("$\\farc{1}{2}$\n"), [(1, 2, "C6")])
+        # Locally defined custom macros via \newcommand / \def / \let are allowed
+        self.assertEqual(self.rules("$\\newcommand{\\myvec}[1]{\\boldsymbol{#1}}\\myvec{B}$\n"), [])
+        self.assertEqual(self.rules("$\\def\\myfoo{x}\\myfoo$\n"), [])
+        self.assertEqual(self.rules("$\\let\\myalpha\\alpha\\myalpha$\n"), [])
+        # M15 macros are not double-reported as C5/C6
+        self.assertEqual(self.rules("$a \\thickspace b$\n"), [(1, 4, "M15")])
+        self.assertEqual(self.rules("$\\operatorname{div} B$\n"), [(1, 2, "M15")])
+        # github mode ignores C6 as well
+        self.assertEqual(self.rules("$\\unknownmacroxyz{a}$ と $\\lparen x \\rparen$\n", mode="github"), [])
 
     def test_github_mode_preserves_legacy_rules_only(self):
         src = "$f_\\max$ と $\\bm{x}$ と $x^2^3$\n"
