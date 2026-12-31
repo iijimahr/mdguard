@@ -113,10 +113,25 @@ class FastCompatUnitTests(unittest.TestCase):
         # Unknown macros (typos or custom macros without local definition) trigger C6
         self.assertEqual(self.rules("$\\unknownmacroxyz{a}$\n"), [(1, 2, "C6")])
         self.assertEqual(self.rules("$\\farc{1}{2}$\n"), [(1, 2, "C6")])
-        # Locally defined custom macros via \newcommand / \def / \let are allowed
+        # Locally defined custom macros via \newcommand / \renewcommand / \providecommand / \def / \let are allowed
         self.assertEqual(self.rules("$\\newcommand{\\myvec}[1]{\\boldsymbol{#1}}\\myvec{B}$\n"), [])
+        self.assertEqual(self.rules("$\\renewcommand{\\myvec}[1]{\\boldsymbol{#1}}\\myvec{B}$\n"), [])
+        # \providecommand itself triggers C5 (MathJax unsupported), but defined \mybaz must not trigger C6
+        self.assertEqual(self.rules("$\\providecommand{\\mybaz}{3}\\mybaz$\n"), [(1, 2, "C5")])
         self.assertEqual(self.rules("$\\def\\myfoo{x}\\myfoo$\n"), [])
         self.assertEqual(self.rules("$\\let\\myalpha\\alpha\\myalpha$\n"), [])
+        # Missing-space typos get a split hint; unrelated unknown macros do not
+        found_typos, _ = lint_text("$\\partialz + \\gammaz + \\fracC + \\mux + \\pdv$\n", mode="fast")
+        self.assertEqual([(f.col, f.rule) for f in found_typos], [
+            (2, "C6"), (14, "C6"), (24, "C6"), (33, "C6"), (40, "C6"),
+        ])
+        self.assertIn("`\\partial z`", found_typos[0].msg)
+        self.assertIn("`\\gamma z`", found_typos[1].msg)
+        self.assertIn("`\\frac C`", found_typos[2].msg)
+        self.assertIn("`\\mu x`", found_typos[3].msg)
+        self.assertNotIn("空白抜け", found_typos[4].msg)
+        # C4 (@-tail) does not duplicate C6 at the same token
+        self.assertEqual(self.rules("$F_\\partialz@$\n"), [(1, 4, "C4")])
         # M15 macros are not double-reported as C5/C6
         self.assertEqual(self.rules("$a \\thickspace b$\n"), [(1, 4, "M15")])
         self.assertEqual(self.rules("$\\operatorname{div} B$\n"), [(1, 2, "M15")])
