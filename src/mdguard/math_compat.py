@@ -1,7 +1,7 @@
 """KaTeX と MathJax の両方での数式描画互換性を検査する。
 
 2 つの検査モードを提供する。
-- fast（普段使いモード）: Python 標準ライブラリのみで動作する軽量な静的検査（C1〜C5）。
+- fast（普段使いモード）: Python 標準ライブラリのみで動作する軽量な静的検査（C1〜C6）。
 - full（本格診断モード）: Node.js 上で katex と @mathjax/src を直接実行する実エンジン検査（K1・J1）。
 
 規則
@@ -10,6 +10,7 @@
   C3  `_`・`^` 直後の波括弧なし演算子・書体切替マクロ（`f_\\max` 等。KaTeX 等でエラー）
   C4  マクロ名直後の `@`（`\\zeta@` 等。KaTeX は `@` をマクロ名に含め未定義扱い）
   C5  KaTeX / MathJax の片方で未対応の既知マクロ・環境、またはインライン数式内の display 専用環境
+  C6  KaTeX・MathJax の両方で未定義のマクロ（`\\partialz`・`\\gammaz` 等の空白抜け・綴り誤り・拡張専用マクロ）
   K1  KaTeX エンジンによる描画エラー（full モード）
   J1  MathJax エンジンによる描画エラー（full モード）
 """
@@ -24,6 +25,8 @@ import subprocess
 from dataclasses import dataclass
 from importlib.resources import as_file, files
 from pathlib import Path
+
+from .math_macros import KNOWN_MACROS
 
 VALID_MODES = ("fast", "full", "github")
 VALID_ENGINES = ("katex", "mathjax")
@@ -112,9 +115,26 @@ MACRO_HINTS = {
 }
 
 RE_DEFINED_MACRO = re.compile(
-    r"\\(?:(?:re)?newcommand\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?|[gex]?def\s*\\([A-Za-z]+)|DeclareMathOperator\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?)"
+    r"\\(?:(?:(?:re)?new|provide)command\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?"
+    r"|[gex]?def\s*\\([A-Za-z]+)"
+    r"|let\s*\\([A-Za-z]+)"
+    r"|DeclareMathOperator\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?)"
 )
 RE_DEFINED_ENV = re.compile(r"\\(?:re)?newenvironment\*?\s*\{([A-Za-z*]+)\}")
+
+_TWO_CHAR_SPLIT_PREFIXES = frozenset({"mu", "nu", "pi", "xi", "Pi", "Xi"})
+
+
+def _suggest_split_macro(name: str) -> tuple[str, str] | None:
+    """未定義マクロ名が「既知マクロ + 1 文字変数」の空白抜けに見えるとき (prefix, tail) を返す。"""
+    if len(name) < 3:
+        return None
+    prefix, tail = name[:-1], name[-1]
+    if len(prefix) >= 3 and prefix in KNOWN_MACROS:
+        return prefix, tail
+    if prefix in _TWO_CHAR_SPLIT_PREFIXES:
+        return prefix, tail
+    return None
 
 
 @dataclass(frozen=True)
@@ -226,7 +246,7 @@ def _find_matching_rbrace(tokens: list[Token], lbrace_idx: int) -> int:
 
 
 def check_tex_compat(tex: str, *, display: bool) -> list[tuple[int, str, str]]:
-    """単一数式の TeX 本体を軽量静的検査（C1〜C5）し、[(tex 内オフセット, rule, msg), ...] を返す。"""
+    """単一数式の TeX 本体を軽量静的検査（C1〜C6）し、[(tex 内オフセット, rule, msg), ...] を返す。"""
     if not tex.strip():
         return []
     tokens = tokenize_tex(tex)
@@ -237,7 +257,7 @@ def check_tex_compat(tex: str, *, display: bool) -> list[tuple[int, str, str]]:
     }
     defined_envs = {m.group(1) for m in RE_DEFINED_ENV.finditer(tex)}
 
-    # --- 1. C1: 波括弧・環境・\left/\right の対応、および C4・C5 ---
+    # --- 1. C1: 波括弧・環境・\left/\right の対応、および C4・C5・C6 ---
     brace_stack: list[tuple[int, int]] = []  # (pos, left_depth_at_entry)
     env_stack: list[tuple[str, int]] = []
     left_stack: list[int] = []
@@ -324,6 +344,17 @@ def check_tex_compat(tex: str, *, display: bool) -> list[tuple[int, str, str]]:
                         tok.pos, "C5",
                         f"`\\{tok.value}` は MathJax 標準構成で未対応"
                         + (f"（→ {hint}）" if hint else ""),
+                    ))
+                elif not tok.at_tail and tok.value not in KNOWN_MACROS:
+                    split_hint = _suggest_split_macro(tok.value)
+                    findings.append((
+                        tok.pos, "C6",
+                        f"`\\{tok.value}` は KaTeX・MathJax で未定義のマクロ"
+                        + (
+                            f"（→ `\\{split_hint[0]} {split_hint[1]}` の空白抜けか）"
+                            if split_hint
+                            else ""
+                        ),
                     ))
         i += 1
 

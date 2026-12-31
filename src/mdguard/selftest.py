@@ -165,13 +165,13 @@ def run_selftest():
         print("OK  文章構造の番人が S1〜S6 の種 6 種を拾い、正常な入れ子箇条書きでは黙る")
     compat_errors = []
     bad_compat = (
-        "$\\frac{a}{b$ と $x^2^3$ と $f_\\max$ と $F_\\zeta@$ と $\\bm{x}$\n"
+        "$\\frac{a}{b$ と $x^2^3$ と $f_\\max$ と $F_\\zeta@$ と $\\bm{x}$ と $\\partialz$\n"
     )
     got_compat = sorted({f.rule for f in math.lint_text(bad_compat, mode="fast")[0]})
-    if got_compat != ["C1", "C2", "C3", "C4", "C5"]:
+    if got_compat != ["C1", "C2", "C3", "C4", "C5", "C6"]:
         compat_errors.append(f"compat 違反種: {got_compat!r}")
     good_compat = (
-        "$\\frac{a}{b}$ と $x^{2^3}$ と $f_{\\max}$ と $F_{\\zeta}@$ と $\\boldsymbol{x}$\n"
+        "$\\frac{a}{b}$ と $x^{2^3}$ と $f_{\\max}$ と $F_{\\zeta}@$ と $\\boldsymbol{x}$ と $\\partial z$\n"
     )
     got_compat_clean = math.lint_text(good_compat, mode="fast")[0]
     if got_compat_clean:
@@ -181,7 +181,7 @@ def run_selftest():
         for line in compat_errors:
             print(f"    {line}")
     else:
-        print("OK  数式互換の番人が C1〜C5 の種 5 種を拾い、KaTeX・MathJax 共通記法では黙る")
+        print("OK  数式互換の番人が C1〜C6 の種 6 種を拾い、KaTeX・MathJax 共通記法では黙る")
     tag_errors = []
     bad_tag = "$$\nE = mc^2 \\tag{1}\n$$\n\n$$\nx = 1 \\tag*{Eq. 2}\n$$\n"
     got_tag = [(f.line, f.col, f.rule) for f in math.lint_text(bad_tag, mode="github")[0]]

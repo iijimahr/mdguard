@@ -105,10 +105,57 @@ class FastCompatUnitTests(unittest.TestCase):
         # ```math fence body is also checked by C1-C5
         self.assertEqual(self.rules("```math\nf_\\max = 1\n```\n"), [(2, 3, "C3")])
 
+    def test_c6_undefined_macro_and_hints(self):
+        # Missing-space typo macros get C6 with split hint
+        found, _ = lint_text("$\\frac{\\partialz}{\\partial t} + \\gammaz + \\fracC + \\mux$\n", mode="fast")
+        self.assertEqual([(f.line, f.col, f.rule) for f in found], [
+            (1, 8, "C6"),
+            (1, 33, "C6"),
+            (1, 43, "C6"),
+            (1, 52, "C6"),
+        ])
+        self.assertIn("`\\partial z`", found[0].msg)
+        self.assertIn("`\\gamma z`", found[1].msg)
+        self.assertIn("`\\frac C`", found[2].msg)
+        self.assertIn("`\\mu x`", found[3].msg)
+
+        # Unknown / extension-only macros get C6 without bogus split hint
+        found2, _ = lint_text("$\\pdv{u}{t} + \\unknownmacroxyz$\n", mode="fast")
+        self.assertEqual([(f.line, f.col, f.rule) for f in found2], [(1, 2, "C6"), (1, 15, "C6")])
+        self.assertNotIn("空白抜け", found2[0].msg)
+        self.assertNotIn("空白抜け", found2[1].msg)
+
+        # Standard macros in KaTeX/MathJax stay clean
+        clean = (
+            "$\\frac{\\partial z}{\\partial t} + \\gamma z + \\boldsymbol{x} + "
+            "\\thinspace \\lbrace \\lvert R_\\odot \\rvert \\rbrace + \\check h + \\textcolor{red}{a}$\n"
+        )
+        self.assertEqual(self.rules(clean), [])
+
+        # Locally defined macros (\def, \newcommand, \renewcommand, \providecommand, \let) are excluded from C6
+        self.assertEqual(self.rules("$\\def\\myfoo{1}\\myfoo$\n"), [])
+        self.assertEqual(self.rules("$\\newcommand{\\mybar}{2}\\mybar$\n"), [])
+        self.assertEqual(self.rules("$\\renewcommand{\\mybar}{2}\\mybar$\n"), [])
+        # \providecommand itself triggers C5 (MathJax unsupported), but defined \mybaz must not trigger C6
+        self.assertEqual(self.rules("$\\providecommand{\\mybaz}{3}\\mybaz$\n"), [(1, 2, "C5")])
+        self.assertEqual(self.rules("$\\let\\myqux\\alpha\\myqux$\n"), [])
+
+        # Comments and \verb are ignored
+        self.assertEqual(self.rules("$$\n% \\partialz\nx + \\verb|\\gammaz|\n$$\n"), [])
+
+        # No duplicate C6 on C4 (@-tail), C5 (engine-specific), M15, or M20
+        self.assertEqual([r for _, _, r in self.rules("$F_\\partialz@$\n")], ["C4"])
+        self.assertEqual([r for _, _, r in self.rules("$\\bm{x}$ と $\\eqref{e}$\n")], ["C5", "C5"])
+        self.assertEqual([r for _, _, r in self.rules("$\\operatorname{sin}(x)$\n")], ["M15"])
+
+        # ```math fence is also checked, and github mode skips C6
+        self.assertEqual(self.rules("```math\n\\partialz\n```\n", mode="fast"), [(2, 1, "C6")])
+        self.assertEqual(self.rules("$\\partialz + \\gammaz$\n", mode="github"), [])
+
     def test_github_mode_preserves_legacy_rules_only(self):
-        src = "$f_\\max$ と $\\bm{x}$ と $x^2^3$\n"
+        src = "$f_\\max$ と $\\bm{x}$ と $x^2^3$ と $\\partialz$\n"
         self.assertEqual(self.rules(src, mode="github"), [])
-        self.assertEqual([r for _, _, r in self.rules(src, mode="fast")], ["C3", "C5", "C2"])
+        self.assertEqual([r for _, _, r in self.rules(src, mode="fast")], ["C3", "C5", "C2", "C6"])
 
     def test_table_escaped_pipe_unescaped_for_compat(self):
         # Table cell `\|` becomes `|` before math engine; check_tex_compat on valid table math stays clean
@@ -322,6 +369,16 @@ class FullEngineIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 1)
         self.assertEqual(res.stderr, "計 K1 1  J1 1\n")
+
+    def test_full_mode_agrees_with_c6_on_undefined_macros(self):
+        doc = "1: $\\partialz$\n2: $\\gammaz$\n3: $\\fracC$\n4: $\\pdv{u}{t}$\n"
+        res = self.cmd(
+            "math", "--mode", "full",
+            "--node-modules", str(TEST_NODE_MODULES),
+            "-", input=doc,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stderr, "計 K1 4  J1 4\n")
 
 
 if __name__ == "__main__":
