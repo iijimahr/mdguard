@@ -111,11 +111,25 @@ MACRO_HINTS = {
 }
 
 RE_DEFINED_MACRO = re.compile(
-    r"\\(?:(?:re|provide)?newcommand\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?|"
+    r"\\(?:(?:(?:re)?new|provide)command\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?|"
     r"(?:[gex]?def|let)\s*\\([A-Za-z]+)|"
     r"DeclareMathOperator\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?)"
 )
 RE_DEFINED_ENV = re.compile(r"\\(?:re)?newenvironment\*?\s*\{([A-Za-z*]+)\}")
+
+_TWO_CHAR_SPLIT_PREFIXES = frozenset({"mu", "nu", "pi", "xi", "Pi", "Xi"})
+
+
+def _suggest_split_macro(name: str) -> tuple[str, str] | None:
+    """未定義マクロ名が「既知マクロ + 1 文字変数」の空白抜けに見えるとき (prefix, tail) を返す。"""
+    if len(name) < 3:
+        return None
+    prefix, tail = name[:-1], name[-1]
+    if len(prefix) >= 3 and prefix in COMMON_MATH_MACROS:
+        return prefix, tail
+    if prefix in _TWO_CHAR_SPLIT_PREFIXES:
+        return prefix, tail
+    return None
 
 
 @dataclass(frozen=True)
@@ -326,10 +340,16 @@ def check_tex_compat(tex: str, *, display: bool) -> list[tuple[int, str, str]]:
                         f"`\\{tok.value}` は MathJax 標準構成で未対応"
                         + (f"（→ {hint}）" if hint else ""),
                     ))
-                elif tok.value not in COMMON_MATH_MACROS:
+                elif not tok.at_tail and tok.value not in COMMON_MATH_MACROS:
+                    split_hint = _suggest_split_macro(tok.value)
                     findings.append((
                         tok.pos, "C6",
-                        f"`\\{tok.value}` は KaTeX・MathJax 標準構成に定義がない未定義マクロ",
+                        f"`\\{tok.value}` は KaTeX・MathJax 標準構成に定義がない未定義マクロ"
+                        + (
+                            f"（→ `\\{split_hint[0]} {split_hint[1]}` の空白抜けか）"
+                            if split_hint
+                            else ""
+                        ),
                     ))
         i += 1
 
